@@ -19,8 +19,8 @@ Build responsive, allocation-safe, data-driven game code backed by deterministic
 
 ## Implementation & Testing Discipline
 
-1. **Inspect Engine Version & Project Specialist Skills First:**
-   - Read `PROJECT.md` and load the matching engine/genre skills from `Projects/<game>/.agent/skills/` before choosing engine APIs.
+1. **Inspect Engine Version, Context Scout & Project Specialist Skills First:**
+   - Read `PROJECT.md`, load matching engine/genre skills from `Projects/<game>/.agent/skills/`, and run `context-scout` (`--intent search` / `contract`) to pinpoint `path#Lstart-Lend` targets before editing.
 2. **Separate Pure Core Logic from Engine Shell:**
    - Extract combat math, turn queues, deck/inventory rules, state machines, seeded RNG, and save migrations into engine-independent or headless-runnable modules so they execute in milliseconds under automated tests.
    - Write failing regression/behavior tests first for pure logic; digest long test/build outputs via `node <workspace>/.agent/tools/log-digest.mjs`.

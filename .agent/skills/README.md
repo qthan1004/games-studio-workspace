@@ -38,5 +38,6 @@ flowchart LR
 - **Fresh-session independent MR review, auto-merge & 3–4x fail circuit-breaker** -> [`general/adversarial-review`](general/adversarial-review/SKILL.md) (`gh-studio.mjs mr-merge`)
 - **1-line code comments, `status: draft|locked`, clean `data/` tables** -> [`general/hygiene`](general/hygiene/SKILL.md)
 - **MCP tools & on-demand JSON CLI bridges (Blender, Krita, Godot, RenderDoc)** -> [`general/cli-bridge`](general/cli-bridge/SKILL.md)
+- **Local-Scout-First surgical retrieval (`overview`, `search`, `contract`, `packet`, `review`)** -> [`general/context-scout`](general/context-scout/SKILL.md) ([`workflows/context-scout.md`](../workflows/context-scout.md))
 - **Point `1–5` scoring, GitHub Project board & subagent orchestration** -> [`roles/producer`](roles/producer/SKILL.md) ([`workflows/parallel-dispatch.md`](../workflows/parallel-dispatch.md))
 - **Department craft (`research`, `narrative`, `designer`, `balance`, `level`, `art-audio`, `architect`, `engineer`, `qa`)** -> [`roles/README.md`](roles/README.md)

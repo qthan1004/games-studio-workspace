@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Local Context Scout — Session Efficiency Dashboard</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>Local Context Scout</h1>
+      <p class="subtitle">Session Efficiency, CP 1–10 Routing &amp; Eval Telemetry</p>
+    </div>
+    <button id="refreshBtn" type="button">Refresh</button>
+  </header>
+
+  <main class="container">
+    <section id="kpiGrid" class="kpi-grid"></section>
+
+    <section class="panel">
+      <h2>CP 1–10 Distribution</h2>
+      <div id="cpChart" class="cp-chart"></div>
+    </section>
+
+    <section class="split">
+      <div class="panel">
+        <h2>Sessions</h2>
+        <table id="sessionsTable">
+          <thead>
+            <tr>
+              <th>Session</th><th>Queries</th><th>Saved</th><th>Savings %</th><th>Cache %</th><th>Re-Read %</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+
+      <div class="panel">
+        <h2 id="detailHeading">Session Queries</h2>
+        <table id="detailTable">
+          <thead>
+            <tr>
+              <th>Intent</th><th>CP</th><th>Model</th><th>Query</th><th>Savings</th><th>Latency</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Eval Runs (4B vs 8B vs 14B / FTS5-Direct)</h2>
+      <table id="evalTable">
+        <thead>
+          <tr>
+            <th>Run</th><th>Model</th><th>Status</th><th>Recall</th><th>Contract</th>
+            <th>Honesty</th><th>Neg</th><th>Savings</th><th>p50</th><th>p95</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

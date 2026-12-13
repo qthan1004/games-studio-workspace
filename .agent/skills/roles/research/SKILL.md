@@ -19,7 +19,7 @@ Retire design and technical uncertainty with sourced facts before the studio com
 
 ## 3 Research Modes
 
-Pick the narrowest mode that answers the question at stake:
+Pick the narrowest mode that answers the question at stake (use `context-scout` `--intent search` / `contract` before reading large files):
 
 1. **Reference & Market Deconstruction:**
    - Analyze 2–4 benchmark titles sharing the target loop or feel (core loop cadence, session length, progression hooks, player-praised strengths vs. top player complaints).

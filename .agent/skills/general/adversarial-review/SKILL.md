@@ -22,7 +22,7 @@ Find every way a finished change fails the accepted intent before the Director d
 ## Inputs
 
 1. **Accepted Contract:** The Director's verbatim request, locked `documents/<Project Name>/overview-*.md`, and relevant `departments/01..06` + `registry.yaml` specs.
-2. **Ground-Truth Diff:** `git diff <base>...HEAD` plus any uncommitted working-tree status (`git status -sb`).
+2. **Ground-Truth Diff:** Run `local-scout.mjs --intent review` (`context-scout` skill) for blast-radius coordinates, plus `git diff <base>...HEAD` and `git status -sb`.
 3. **Author Report as Claims Only:** Treat every worker claim as a hypothesis to verify, never as proof.
 
 ## 8-Point Adversarial Hunt (Check Every Item)

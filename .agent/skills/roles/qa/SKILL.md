@@ -29,7 +29,7 @@ Find every way a design or code change breaks player experience, cross-departmen
 
 ## Mode B — Two-Stage Adversarial Diff Review (Post-Code)
 
-Treat author reports as **claims to verify**, never as proof. Inspect `git diff main...HEAD` in order:
+Treat author reports as **claims to verify**, never as proof. Run `local-scout.mjs --intent review` (`context-scout` skill) for diff blast-radius coordinates, then inspect `git diff main...HEAD` in order:
 
 - **Stage 1 — Spec & Sync Compliance (Gatekeeper):**
   - Every acceptance criterion and locked GDD rule has direct test or executable proof;

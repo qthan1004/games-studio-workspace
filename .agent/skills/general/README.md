@@ -12,7 +12,7 @@ flowchart LR
     Work --> Close["Review, Merge & Close (sync, git, mr, adversarial-review)"]
 ```
 
-## Catalog (`10` Skills)
+## Catalog (`11` Skills)
 
 | Skill | Version | Trigger — Load When... | Companion Tool / Workflow |
 |---|---|---|---|
@@ -26,3 +26,4 @@ flowchart LR
 | [`adversarial-review`](adversarial-review/SKILL.md) | `1.0.0` | Validating a finished branch/MR in a fresh isolated review session (auto-merge on `clean`, escalate after `3–4` fails) | `node .agent/tools/gh-studio.mjs comment` / `mr-merge` |
 | [`hygiene`](hygiene/SKILL.md) | `1.1.0` | Enforcing 1-line English comments, `data/` schemas, substantive Vietnamese `departments/` docs, & `draft\|locked` headers | — |
 | [`cli-bridge`](cli-bridge/SKILL.md) | `1.0.0` | Calling project MCPs or bridging GUI DCC/profiling apps (Blender, Krita, Audacity, RenderDoc) via JSON CLI | `node .agent/tools/gh-studio.mjs` |
+| [`context-scout`](context-scout/SKILL.md) | `1.0.0` | Orienting on repos, searching features/bugs, tracing `registry.yaml` contracts, building packets, or reviewing diffs | `node .agent/tools/local-scout.mjs` & [`workflows/context-scout.md`](../../workflows/context-scout.md) |
