@@ -30,7 +30,7 @@ Run the workspace like a real Game Studio. For every `Point >= 2` task or projec
    - Upon approval, ensure the standalone GitHub repo + Project v2 + Milestone exist, then create concrete **GitHub Issues** per department using clean labels (`Producer`, `Research`, `Narrative`, `Design`, `Balance`, `Level`, `Art-Audio`, `Architect`, `Engineer`, `QA` — never `dept:*` prefixes) and switch to a single task branch `<type>/<issue>-<slug>`.
 4. **Dispatch Role Subagents (`../../../workflows/parallel-dispatch.md`):**
    - Score slices via `Point = max(C, I, F, V)` (`1–4`, or `5` only on proven conflicting invariants).
-   - Wave 1: `research` scout (if benchmarks/spikes needed).
+   - Wave 1: `research` scout (if benchmarks/spikes needed); run `local-scout.mjs --intent packet` (`context-scout` skill) to embed surgical `path#Lstart-Lend` targets into worker `CONTEXT FILES`.
    - Wave 2: Department spec & data subagents (`narrative`, `designer`, `balance`, `level`, `art-audio`, `architect`) populating rich Vietnamese specs + `registry.yaml`. Freeze contracts & **Scene Locks**.
    - Wave 3: Implementation subagents (`engineer`, `art-audio` assets) inside exclusive write paths. Every subagent prompt MUST start with `ROLE: <role-name>`.
 5. **Fresh-Session Adversarial Review, Auto-Merge & Issue Closure:**

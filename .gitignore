@@ -10,6 +10,7 @@ StudioVault/
 
 # Ephemeral agent scratch / runtime logs
 .agent-runs/
+.cache/
 project.local.yaml
 
 # Secrets & environment variables

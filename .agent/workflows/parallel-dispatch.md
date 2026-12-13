@@ -13,7 +13,7 @@ Used by [`roles/producer`](../skills/roles/producer/SKILL.md) after the Director
 
 1. Decompose the approved Overview Plan into per-department **GitHub Issues** via `node <workspace>/.agent/tools/gh-studio.mjs create --repo <owner/repo> ...`.
 2. Score each slice via `Point = max(C, I, F, V)` and sequence waves:
-   - **Wave 1 (Scout):** Read-only `research` subagent gathers codebase facts, genre benchmarks, or technical spike proofs.
+   - **Wave 1 (Scout):** Read-only `research` subagent gathers codebase facts, genre benchmarks, or technical spike proofs; `producer` runs `node <workspace>/.agent/tools/local-scout.mjs --intent packet --project <project_root> --query "<slice>" --cp auto --json` to embed surgical `path#Lstart-Lend` targets into each packet's `CONTEXT FILES`.
    - **Wave 2 (Department Specs & Registry):** Parallel specialist subagents (`narrative`, `designer`, `balance`, `level`, `art-audio`, `architect`) write Vietnamese living specs under `departments/01..06` and register shared entities/timings in `departments/registry.yaml`.
    - **Mandatory Contract Freeze & Scene Lock:** Lock shared `data/` schemas and `registry.yaml` before parallel code/asset writers start. At most **one** writer may touch binary/scene files (`.tscn`, `.tres`, `.unity`, `.prefab`, `.uasset`, `.umap`, `index.html`).
    - **Wave 3 (Implementation):** `engineer` and `art-audio` subagents implement code, `data/`, and tests.
@@ -26,7 +26,7 @@ Every subagent (`invoke_subagent`, `define_subagent`, or `swarm` with `workspace
 ROLE: <narrative|designer|balance|level|art-audio|architect|engineer|research|qa>
 ISSUE: #<id> — <concise deliverable>
 SKILLS TO READ: .agent/skills/roles/<role>/SKILL.md, .agent/skills/general/sync/SKILL.md, .agent/skills/general/hygiene/SKILL.md
-CONTEXT FILES: <PROJECT.md, STYLE_ANCHOR.md, registry.yaml, relevant specs>
+CONTEXT FILES: <PROJECT.md, STYLE_ANCHOR.md, registry.yaml, relevant specs + surgical path#Lstart-Lend targets from local-scout.mjs --intent packet>
 ALLOWED WRITE PATHS: <strictly bounded to department scope>
 LANGUAGE RULE: Living docs in Vietnamese (keep tech/schema IDs in English); code & 1-line comments in English.
 STOP WHEN: <deliverable complete and verified>

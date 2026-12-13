@@ -29,6 +29,7 @@ Operate software and project services through structured, machine-verifiable int
    - Staging & LFS checks: `node <workspace>/.agent/tools/inspect-staging.mjs`
    - Registry & MOC sync: `node <workspace>/.agent/tools/check-sync.mjs`
    - Test/build log digest: `node <workspace>/.agent/tools/log-digest.mjs`
+   - Surgical context & contract scout: `node <workspace>/.agent/tools/local-scout.mjs` (`context-scout` skill)
 3. **On-Demand DCC & Profiling Harnesses (`CLI-Anything` Pattern):**
    - When a specific game project needs automated batch operations in **Blender, Krita, GIMP, Inkscape, Live2D, ComfyUI, Audacity, MuseScore, Draw.io, Godot, RenderDoc, or UnrealInsights**, check local CLI availability first (`<tool> --version` or `cli-hub info <name>`).
    - Never bulk-install harnesses into the root workspace. Propose installing only the exact per-project CLI needed (with Director approval) and always invoke with `--json` + deterministic output verification.

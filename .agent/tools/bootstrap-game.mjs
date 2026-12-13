@@ -105,7 +105,7 @@ fs.writeFileSync(path.join(targetDir, '.agent', 'skills.json'), JSON.stringify({
   entries: [{ path: '.agent/skills' }]
 }, null, 2) + '\n');
 
-fs.writeFileSync(path.join(targetDir, '.gitignore'), `# Studio & local overrides\nproject.local.yaml\n.agent-runs/\n.env\n.env.*\n!.env.example\n.DS_Store\nThumbs.db\n\n# Engine (${values.engine})\n${eng.ignore}`);
+fs.writeFileSync(path.join(targetDir, '.gitignore'), `# Studio & local overrides\nproject.local.yaml\n.agent-runs/\n.cache/\n.env\n.env.*\n!.env.example\n.DS_Store\nThumbs.db\n\n# Engine (${values.engine})\n${eng.ignore}`);
 fs.writeFileSync(path.join(targetDir, '.gitattributes'), `*.psd filter=lfs diff=lfs merge=lfs -text\n*.blend filter=lfs diff=lfs merge=lfs -text\n*.fbx filter=lfs diff=lfs merge=lfs -text\n*.glb filter=lfs diff=lfs merge=lfs -text\n*.wav filter=lfs diff=lfs merge=lfs -text\n*.ogg filter=lfs diff=lfs merge=lfs -text\n*.mp4 filter=lfs diff=lfs merge=lfs -text\n`);
 
 execFileSync('git', ['init', '-b', 'main'], { cwd: targetDir, stdio: 'ignore' });

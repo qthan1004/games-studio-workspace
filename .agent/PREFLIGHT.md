@@ -32,11 +32,12 @@ Never let a single agent silently solo an entire feature or project. For every n
    - **English:** Workspace/project `SKILL.md` & `workflows/*.md`, source code & 1-line comments, JSON/YAML keys, Conventional Commits, and MR section headers.
 4. **Mandatory Full-Chain Synchronization & Issue Hygiene:** Zero drift across `PROJECT.md` <-> `STYLE_ANCHOR.md` <-> `01..06` <-> `registry.yaml` <-> `data/` <-> Code <-> `MOC.md` <-> GitHub Project/Issues. Always **close GitHub Issues immediately when done** (`gh-studio.mjs close`) and clean up finished subagents.
 5. **External & Evidence Honesty:** Auto-merge MRs into `main` **only** after passing a fresh-session `adversarial-review` (`Verdict: clean`); never tag releases or delete repos without Director approval. Never claim visual/feel verification without real execution; state *"Not yet playtested by a human"* with playtest steps when applicable.
+6. **Local-Scout-First Retrieval:** Before broad multi-file reads, run [`workflows/context-scout.md`](workflows/context-scout.md) (`node .agent/tools/local-scout.mjs --cp auto --json`) and call `read_file(StartLine, EndLine)` only on verified `path#Lstart-Lend` targets.
 
 ## 3. Need-Driven Skill Selection (`General` + `Roles` + `Project Specialist`)
 
 Read [`skills/README.md`](skills/README.md) on demand and load every skill genuinely required for the active role (zero bulk-loading):
-- **Cluster 1 — General ([`skills/general/README.md`](skills/general/README.md)):** `guardrails`, `sync`, `taste`, `clarify`, `character-gen`, `git`, `mr`, `adversarial-review`, `hygiene`, `cli-bridge`.
+- **Cluster 1 — General ([`skills/general/README.md`](skills/general/README.md)):** `guardrails`, `sync`, `taste`, `clarify`, `character-gen`, `git`, `mr`, `adversarial-review`, `hygiene`, `cli-bridge`, `context-scout`.
 - **Cluster 2 — Studio Roles ([`skills/roles/README.md`](skills/roles/README.md)):** `producer`, `research`, `narrative`, `designer`, `balance`, `level`, `art-audio`, `architect`, `engineer`, `qa`.
 - **Cluster 3 — Project Specialists (`Projects/<game>/.agent/skills/README.md`):** Engine & genre skills for the active game.
 
