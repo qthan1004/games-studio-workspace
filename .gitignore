@@ -15,8 +15,8 @@ StudioVault/
 .cache/
 project.local.yaml
 # Generated Codex discovery links (rebuild with setup-codex-skills.mjs)
-/.agents/skills/
-/.agents/workflows/
+/.agents/skills
+/.agents/workflows
 
 # Secrets & environment variables
 .env
