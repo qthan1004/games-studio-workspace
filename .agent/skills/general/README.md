@@ -8,15 +8,16 @@ Universal rules that apply **regardless of which Studio Role you hold**. Load on
 
 ```mermaid
 flowchart LR
-    Start["Start / Orient (guardrails, taste, clarify)"] --> Work["Execute Work (hygiene, character-gen, cli-bridge, sync)"]
+    Start["Start / Orient (guardrails, taste, clarify, critical-design-research)"] --> Work["Execute Work (hygiene, character-gen, cli-bridge, sync)"]
     Work --> Close["Review, Merge & Close (sync, git, mr, adversarial-review)"]
 ```
 
-## Catalog (`11` Skills)
+## Catalog (`12` Skills)
 
 | Skill | Version | Trigger — Load When... | Companion Tool / Workflow |
 |---|---|---|---|
-| [`guardrails`](guardrails/SKILL.md) | `1.1.0` | Setting up session boundaries, language split, Producer routing, or evidence gates | [`PREFLIGHT.md`](../../PREFLIGHT.md) |
+| [`guardrails`](guardrails/SKILL.md) | `1.2.0` | Setting up session boundaries, language split, Producer routing, or evidence gates | [`PREFLIGHT.md`](../../PREFLIGHT.md) |
+| [`critical-design-research`](critical-design-research/SKILL.md) | `1.1.0` | Critiquing/redesigning systems, scoping detail vs. simplification, or checking Core-Concept & World-Level compliance against multi-game references | [`roles/research`](../roles/research/SKILL.md) |
 | [`sync`](sync/SKILL.md) | `1.0.0` | Creating or changing any mechanic, stat, entity, schema, timing, code behavior, or status | `node .agent/tools/check-sync.mjs` |
 | [`taste`](taste/SKILL.md) | `1.0.0` | Aligning output with Director taste / `STYLE_ANCHOR.md`, or recording a user correction | [`workflows/distill-taste.md`](../../workflows/distill-taste.md) |
 | [`clarify`](clarify/SKILL.md) | `1.1.0` | Running upfront project/feature discovery interviews & High-Level Overview Plan sign-off | [`workflows/overview-plan.md`](../../workflows/overview-plan.md) |

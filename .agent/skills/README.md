@@ -29,6 +29,7 @@ flowchart LR
 ## Quick Lookup: Which Skill Owns What?
 
 - **Behavioral boundaries & evidence honesty** -> [`general/guardrails`](general/guardrails/SKILL.md)
+- **Anti-sycophancy multi-reference & World-Level design research** -> [`general/critical-design-research`](general/critical-design-research/SKILL.md)
 - **Keeping GDD, `registry.yaml`, `data/`, Code, `MOC.md` & GitHub in sync** -> [`general/sync`](general/sync/SKILL.md) (`node .agent/tools/check-sync.mjs`)
 - **Director preferences (`DIRECTOR_PROFILE.md`) & game soul (`STYLE_ANCHOR.md`)** -> [`general/taste`](general/taste/SKILL.md) ([`workflows/distill-taste.md`](../workflows/distill-taste.md))
 - **Resolving open gameplay/scope/architecture decisions** -> [`general/clarify`](general/clarify/SKILL.md)
@@ -39,5 +40,5 @@ flowchart LR
 - **1-line code comments, `status: draft|locked`, clean `data/` tables** -> [`general/hygiene`](general/hygiene/SKILL.md)
 - **MCP tools & on-demand JSON CLI bridges (Blender, Krita, Godot, RenderDoc)** -> [`general/cli-bridge`](general/cli-bridge/SKILL.md)
 - **Local-Scout-First surgical retrieval (`overview`, `search`, `contract`, `packet`, `review`)** -> [`general/context-scout`](general/context-scout/SKILL.md) ([`workflows/context-scout.md`](../workflows/context-scout.md))
-- **Point `1–5` scoring, GitHub Project board & subagent orchestration** -> [`roles/producer`](roles/producer/SKILL.md) ([`workflows/parallel-dispatch.md`](../workflows/parallel-dispatch.md))
+- **Point `1–5` scoring, executive consistency audit & subagent orchestration** -> [`roles/producer`](roles/producer/SKILL.md) ([`workflows/parallel-dispatch.md`](../workflows/parallel-dispatch.md), [`workflows/executive-consistency-audit.md`](../workflows/executive-consistency-audit.md))
 - **Department craft (`research`, `narrative`, `designer`, `balance`, `level`, `art-audio`, `architect`, `engineer`, `qa`)** -> [`roles/README.md`](roles/README.md)

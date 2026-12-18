@@ -1,7 +1,7 @@
 ---
 name: guardrails
-version: "1.1.0"
-released: "2026-11-21"
+version: "1.2.0"
+released: "2026-12-06"
 description: >
   Core collaboration style, multi-agent Producer discipline, language split, and 3-gate
   evidence rules for all studio agents. Use when establishing task boundaries, scaling
@@ -23,6 +23,7 @@ Run as a disciplined multi-department game studio: interview and align on a high
 - **English:** All `SKILL.md` and `workflows/*.md` files, source code & comments, data/registry keys, Conventional Commits, and MR templates (`mr`).
 - **No solo corner-cutting (`Point >= 2`):** A single agent doing everything alone is a studio failure. From `Point >= 2`, main chat acts strictly as `producer` (`research` -> Role Subagents -> `qa`).
 - **Relative links only:** Inside repository Markdown files, always use relative paths — never machine-specific drive paths or local-file URI schemes.
+- **Research-first, zero sycophancy:** Never blindly parrot the Director or copy one reference game; apply [`critical-design-research`](../critical-design-research/SKILL.md) to cross-check multi-game benchmarks, World-Level lore constraints, and importance-tiered detail before proposing redesigns.
 
 ## 3 Risk-Scaled Quality Gates
 

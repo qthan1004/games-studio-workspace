@@ -15,8 +15,8 @@ Find every way a finished change fails the accepted intent before the Director d
 
 ## Mandatory Session Isolation (`1 Round = 1 Fresh Session`)
 
-- **Fresh session per round:** Every review attempt MUST spawn a **brand-new subagent session** (`invoke_subagent`, never `send_message` to reuse a prior reviewer). Never assume the author's or Producer's preflight transfers — read `PROJECT.md`, `STYLE_ANCHOR.md`, and `.agent/PREFLIGHT.md` directly.
-- **No hanging reviewers:** As soon as a review session returns its verdict, `producer` terminates completed subagents (`manage_subagents`) so no review bot lingers in waiting state.
+- **Fresh session per round:** Every review attempt MUST spawn a **brand-new subagent session** using the host's available spawn tool; never message a prior reviewer to reuse its session. Never assume the author's or Producer's preflight transfers — read `PROJECT.md`, `STYLE_ANCHOR.md`, and `.agent/PREFLIGHT.md` directly.
+- **No hanging reviewers:** After a verdict, `producer` uses the host's available lifecycle controls to stop unnecessary active work. Already completed sessions need no invented termination API; verify their reported state.
 - **Proportional depth:** For `Point 1` trivial edits, `producer` may review directly if it did not author the change; for all `Point >= 2` MRs, spawn a dedicated read-only reviewer (`ROLE: qa`).
 
 ## Inputs

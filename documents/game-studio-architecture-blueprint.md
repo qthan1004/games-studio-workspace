@@ -202,13 +202,15 @@ Mỗi tiêu chí chấm từ `1` đến `4` dựa trên bằng chứng đã kh�
 
 ### 4.2. Ma Trận Gọi Sub-Agent & Phân Bổ Nguồn Lực Theo Point
 
-| Point | Chế độ Điều phối (Orchestration Mode) | Cách gọi Sub-Agent & Cơ chế Review | Gợi ý Tier Model (AG / Claude / Codex) |
-|---:|---|---|---|
-| **1** | **Solo Direct** | Main agent xử lý trực tiếp ngay trong phiên, tự chạy check cơ bản. **Không gọi sub-agent** để tránh lãng phí. | Nhẹ / Mặc định phiên (`flash` / `haiku` / `Luna`) |
-| **2** | **Solo hoặc 1 Helper Chuyên Dụng** | Làm trực tiếp hoặc gọi 1 sub-agent gọn nếu muốn giữ sạch context chính (VD: sinh placeholder, chạy 1 lượt tra cứu). Captain tự kiểm tra kết quả. | Trung bình (`flash` hoặc `inherit` / `sonnet` / `Terra-med`) |
-| **3** | **Role Sub-Agent / Parallel Crew** | Phát **Context Packet cô lập** cho Sub-agent mang đúng Role phòng ban (`invoke_subagent` hoặc `swarm` với `workspace: "share"` khi chạy song song các file độc lập). Review 2 bước bởi Captain. | Khá (`inherit` hoặc `pro` / `sonnet` / `Terra-high`) |
-| **4** | **Captain + Isolated Crew + Independent Reviewer** | Khóa cứng Contract trước khi chạy; cô lập không gian ghi (`workspace: "share"/"branch"` hoặc Git Worktree) + áp luật **Scene/Binary Lock**. Bắt buộc gọi **1 Sub-agent `adversarial-review` độc lập** chưa từng tham gia viết code để hậu kiểm. | Mạnh (`pro` hoặc `inherit` / `opus` hoặc `sonnet` / `Sol-high`) |
-| **5** | **Deep Architect / Solver First** | Cử 1 Agent cấp cao nhất giải quyết triệt để bài toán xung đột kiến trúc/công thức bằng PoC/Simulator kiểm chứng trước, sau đó mới hạ phần thực thi còn lại xuống các task Point 2–3. | Tối đa theo quyền User cấp (`pro` High / `opus` / `Sol-max` hoặc `Astra-high`) |
+Producer chấm Point cho từng phần việc theo §4.1, rồi tự chọn model và reasoning effort theo [quy trình định tuyến model](../.agent/workflows/model-routing.md). Quy trình lưu các mức mặc định hiện hành của Codex và cách chọn phương án thay thế dựa trên danh mục model mà host cung cấp.
+
+| Point | Chế độ điều phối | Phân công và kiểm chứng |
+|---:|---|---|
+| **1** | **Solo Direct** | Main agent xử lý và kiểm tra trong phiên hiện tại, giữ nguyên model. |
+| **2** | **Producer + Specialist** | Producer xem phạm vi, cử `research` nếu thiếu dữ kiện, phân công 1–2 chuyên viên và yêu cầu `qa` kiểm tra các điểm chính. |
+| **3** | **Parallel Crew** | Producer chia GitHub Issues sau khi Director duyệt Overview Plan, gửi Context Packet cho từng phòng ban và yêu cầu `qa` độc lập trước khi mở MR. |
+| **4** | **Contract-Frozen Crew + 2-Stage QA** | Chốt Contract, áp dụng Scene/Binary Lock, giới hạn đường dẫn ghi của từng subagent và kiểm tra đối kháng hai giai đoạn trước khi mở MR. |
+| **5** | **Architect / Balance Solver First** | Khi đủ ba điều kiện ở §4.1, cử `architect` hoặc `balance` giải xung đột bất biến bằng PoC hoặc mô phỏng. Sau khi kiểm chứng hướng giải, tách phần triển khai thành các việc Point 2–3. |
 
 ### 4.3. Danh Bạ Các Loại Sub-Agent Thế Hệ Mới Trong Studio
 
