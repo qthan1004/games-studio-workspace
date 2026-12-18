@@ -1,6 +1,8 @@
 # Per-project requests & local plans (Projects/<slug> are tracked as Git Submodules)
 Requests/
 documents/*/
+/Artist-lab/
+/skills-lab/**/outputs/
 
 # Local reference material & cloned external skill catalogs
 References/
@@ -12,6 +14,9 @@ StudioVault/
 .agent-runs/
 .cache/
 project.local.yaml
+# Generated Codex discovery links (rebuild with setup-codex-skills.mjs)
+/.agents/skills
+/.agents/workflows
 
 # Secrets & environment variables
 .env

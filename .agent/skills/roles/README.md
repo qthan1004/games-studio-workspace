@@ -1,6 +1,6 @@
 # Studio Roles Cluster — Department Roadmap
 
-**Version:** `1.0.0` | **Released:** `2026-11-21`
+**Version:** `1.1.0` | **Released:** `2026-12-17`
 
 Department playbooks mapped 1-to-1 to a real Game Studio. Pick the role(s) matching the assignment. Write isolation is enforced by [`hooks/write-guard.mjs`](../../hooks/write-guard.mjs).
 
@@ -19,7 +19,7 @@ flowchart TD
 
 | Role Skill | Version | Allowed Write Scope | Core Deliverable |
 |---|---|---|---|
-| [`producer`](producer/SKILL.md) | `1.1.0` | GitHub Repo/Project/Issues/Milestones + `documents/<Project Name>/*.md` + `departments/MOC.md` | Discovery/Overview Plan file gate, `C/I/F/V` scoring, mandatory multi-department subagent dispatch |
+| [`producer`](producer/SKILL.md) | `1.3.0` | GitHub Repo/Project/Issues/Milestones + `documents/<Project Name>/*.md` + `departments/MOC.md` | Executive cross-system critique, Overview Plan gate, `C/I/F/V` scoring, foreign-key-frozen subagent dispatch, `3`-sample SSOT spot-check |
 | [`research`](research/SKILL.md) | `1.0.0` | GitHub Issue comments (or caller's department draft) | Reference game deconstruction, mechanic pattern trade-offs, technical spikes |
 | [`narrative`](narrative/SKILL.md) | `1.0.0` | `departments/01_narrative/**`, `data/dialogue/**`, `data/localization/**` | World lore, 4-layer characters, Relation Tree, branching flags & dialogue |
 | [`designer`](designer/SKILL.md) | `1.0.0` | `departments/02_game_design/**`, `departments/registry.yaml` | `game-brief.md`, system GDDs by `rigor`, trade-off rules, 3-phase action choreography |

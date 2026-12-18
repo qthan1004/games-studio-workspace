@@ -16,6 +16,12 @@ This repository contains **only the studio operating system** — skills, workfl
   - Practical Usage Guide (Vietnamese): [`documents/studio-usage-guide.md`](documents/studio-usage-guide.md)
   - Master Architecture Blueprint (Vietnamese): [`documents/game-studio-architecture-blueprint.md`](documents/game-studio-architecture-blueprint.md)
 
+## Codex Skill Setup
+
+Run `node .agent/tools/setup-codex-skills.mjs` after cloning this workspace. It links `.agents/skills/` to the canonical `.agent/skills/` tree for Codex discovery, preserving the `general/` and `roles/` hierarchy. A companion `.agents/workflows/` link preserves relative workflow references. Experimental `skills-lab/` skills stay opt-in.
+
+Verify with `node .agent/tools/setup-codex-skills.mjs --check --json`. Re-running setup preserves valid links and refuses to replace unrelated entries. If Codex does not show the skills after setup, restart it. Generated links are ignored by Git and must be set up on each machine.
+
 ## Workspace Layout
 
 ```text
