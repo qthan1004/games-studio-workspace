@@ -1,50 +1,50 @@
 ---
 name: executive-consistency-audit
-version: "1.0.0"
-released: "2026-12-17"
-description: Mandatory 4-stage Executive Showrunner anti-fragmentation workflow for producer: cross-system stress-testing, pre-dispatch SSOT foreign-key freeze, full-file L1..EOF stale-section sweeps, and 3-sample random end-to-end spot-checks.
+version: "2.0.0"
+released: "2026-12-21"
+description: Mandatory 5-stage (Stage 0-4) Executive Showrunner workflow for producer: Reference-by-Default premise critique, universal cross-system stress-testing, pre-wave SSOT foreign-key freeze, L1..EOF sweeps, 2-Ring gates, and 3-sample random spot-checks.
 ---
 
-# Workflow: Executive Consistency Audit & Anti-Fragmentation Gate
+# Workflow: Executive Consistency Audit & 2-Ring Anti-Fragmentation Gate
 
-Used by [`roles/producer`](../skills/roles/producer/SKILL.md) across [`overview-plan.md`](overview-plan.md), [`parallel-dispatch.md`](parallel-dispatch.md), and [`adversarial-review`](../skills/general/adversarial-review/SKILL.md) to eliminate multi-agent drift and passive relay behavior.
+Used by [`roles/producer`](../skills/roles/producer/SKILL.md) across [`overview-plan.md`](overview-plan.md), [`parallel-dispatch.md`](parallel-dispatch.md), and [`adversarial-review`](../skills/general/adversarial-review/SKILL.md) to prevent multi-agent drift, resource bloat, and passive relay behavior.
 
-## Stage 1 — Pre-Gate-2 Cross-System Stress-Test & Opinionated Stance (Anti-Bulletin-Board Rule)
+## Stage 0 — `Reference-by-Default` Premise Critique
 
-Before proposing options or drafting an Overview Plan (`Gate 2`), `producer` MUST stress-test second-order interactions across adjacent systems:
-1. **Equipment & Prerequisite Integrity:** Verify `RequiredWeapon <-> AllowedWeapons`, shield/mount/catalyst locks, and class-branch transitions.
-2. **Bag, Economy & Timeline Interactions:** Test how active skills, consumables, `Turn-End Active Main-Hand`, `CA/AP/AV` counters, and resource caps interact under real combat edge cases.
-3. **HUD Budget & Playable-vs-Enemy Symmetry:** Check flat HUD button limits, `STYLE_ANCHOR.md` tone/lexical rules, and whether enemy pools obey the same rules as playable units.
-4. **Take an Opinionated Stance:** Explicitly reject broken naive designs first (explaining *why* they break downstream mechanics), surface hidden anomalies proactively, and present a clear **Producer Recommendation** rather than tossing unvetted A/B polls to the Director.
+1. **Default to `hypothesis`:** Treat every Director idea, target number, or cited reference game as `director_input_mode: "hypothesis"` unless an explicit verbatim lock quote (`"100%..."` or `@[Quote]`) sets `"hard_lock"`.
+2. **Dual-Track Independent Research:** Before proposing options, inspect repo truth (`PROJECT.md`, `STYLE_ANCHOR.md`, `registry.yaml`, existing assets) and compare `2–4` genre benchmarks.
+3. **Challenge Assumptions:** Record `independent_research_sources`, `director_premise_risks`, and `producer_counter_or_refinement` so `producer-reducer.mjs` verifies real critical thinking.
 
-## Stage 2 — Pre-Dispatch SSOT Foreign-Key & Parameter Dictionary Freeze
+## Stage 1 — Pre-Gate-2 Universal Cross-System Stress-Test
+
+Before drafting an Overview Plan (`Gate 2`), `producer` MUST stress-test four universal invariants:
+1. **Prerequisite <-> Consumer Integrity:** Verify every unlock, equip, craft, or ability condition (`Prerequisite <-> Consumer`) against progression and class/role boundaries.
+2. **Resource / Action / State Timeline:** Test how active skills, consumables, cooldowns, turn/frame windows, and state transitions interact under edge cases (interrupt, death, reload).
+3. **Utilization & Solo-Dev Asset Math:** Audit `budgets:` in `registry.yaml` (`entities_per_consumer`, `0–1` orphan bloat, custom mesh/sprite/icon ceilings) to reject redundant matrix multiplication upfront.
+4. **HUD / Input Budget & Entity Symmetry:** Check HUD slot limits, `STYLE_ANCHOR.md` `lexical_guard:` / tone rules, and whether enemy/AI entities obey the same simulation rules as player entities.
+
+Reject broken naive designs explicitly, surface hidden anomalies, and present a reasoned **Producer Recommendation** rather than passive A/B polls.
+
+## Stage 2 — Pre-Dispatch SSOT Foreign-Key & Contract Freeze
 
 Whenever parallel subagents edit coupled files across departments (`01_narrative <-> 02_game_design <-> 03_balance_economy <-> 04_level_world <-> 05_art_vfx_audio`):
-1. **Freeze the Canonical Foreign-Key Dictionary** (`Canonical ID | Exact Name | RequiredWeapon / Class / Rig | Cost / Timing / Cap`) before downstream or sibling writers start.
-2. **Embed Frozen Contracts in Every Worker Packet:** Run [`context-scout.md`](context-scout.md) (`local-scout.mjs --intent contract` / `packet`) and paste the frozen ID/parameter table + surgical `path#Lstart-Lend` targets into each worker's `CONTEXT:` block.
-3. **Zero Memory-Guessing:** Explicitly forbid workers from inventing, renumbering, or recalling cross-file IDs, names, or costs from memory.
+1. **Freeze the Canonical Foreign-Key Dictionary** (`Canonical ID | Exact Name | Prerequisite / Owner / Schema | Cost / Cap / Timing`) before downstream writers start.
+2. **Embed Frozen Contracts:** Run `local-scout.mjs --intent packet` and paste frozen IDs + `path#Lstart-Lend` targets into each worker's `CONTEXT:`. Forbid inventing or renumbering IDs from memory.
 
-## Stage 3 — Full-File (`L1..EOF`) & Cross-Anchor Stale-Section Sweep
+## Stage 3 — Full-File (`L1..EOF`) Sweep & Ring 1 (`dept-gate.mjs`)
 
-Editing top tables of a `300+` line GDD while leaving older bottom showcase tables, constants, headers, brainstorm notes, or checklists untouched causes intra-file drift. Every writer and `qa` reviewer touching a spec MUST:
-1. Run `local-scout.mjs --intent contract` and full-file (`L1..EOF`) pattern sweeps across all touched files.
-2. Sweep coupled anchors (`PROJECT.md`, `STYLE_ANCHOR.md`, `MOC.md`, `registry.yaml`, `01..06` summaries, master checklists, and brainstorm notes) to eliminate stale counts, legacy slot labels, superseded formulas, broken relative links, and banned lexical terms.
+1. Every writer and `qa` reviewer runs `local-scout.mjs --intent contract` and full-file (`L1..EOF`) sweeps across touched specs, `PROJECT.md`, `STYLE_ANCHOR.md`, `MOC.md`, and `registry.yaml` to purge stale counts, superseded formulas, broken links, and `lexical_guard:` violations.
+2. **Ring 1 (`dept-gate.mjs <= 3x`):** Each department validates its own quantitative `## Measurements` via `node .agent/tools/dept-gate.mjs` (`<= 3` internal loops) and outputs a `<= 30`-line Compact Handoff in `.agent-runs/handoffs/<issue>-<role>.md` + `1` row in `.agent-runs/decisions.tsv`, or triggers `🚨 Andon` on loop `> 3`.
 
-## Stage 4 — Mandatory Producer Post-Wave Random Spot-Check (`3` Samples) & Validator Ratchet
+## Stage 4 — Ring 2 (`producer-reducer.mjs`), `3`-Sample Spot-Check & Validator Ratchet
 
-Green builds (`check-sync.mjs`, `verify-*.mjs`) and subagent/`qa` `"Verdict: clean"` reports are necessary but **never sufficient** when prose tables are not yet parsed by CI. Before opening/merging any MR or reporting `Done`, `producer` MUST:
-1. **Personally Pull `3` Random Concrete Records** across distinct touched files via `local-scout.mjs` + `read_file`:
-   - `1` primary SSOT / playable definition,
-   - `1` downstream consumer / enemy foreign-key row,
-   - `1` UI / roster / checklist cross-reference.
-2. **Trace Every Field End-to-End Against `SSOT`:** Verify foreign-key ID, exact English/Vietnamese name, numeric cost/cap/timing, and prerequisite (`RequiredWeapon`, `Class/Rig`, `CP/SP`, `Tier`).
-3. **Zero-Tolerance Escalation & Validator Ratchet:** If even `1` spot-checked record exhibits drift:
-   - Halt merge immediately,
-   - Audit `100%` of that table/foreign-key family, and
-   - Dispatch `engineer`/`architect` to add a deterministic parser/assertion (`verify-*.mjs` / `check-sync.mjs` / unit test) so that entire conflict class can never pass CI silently again.
+Before opening/merging an MR or reporting `Done`, `producer` MUST:
+1. **Run `producer-reducer.mjs`:** Verify `context` SHA1 fingerprint, `utilization` solo-dev math, `art-audit` (`STYLE_ANCHOR.md` `lexical_guard:` & Golden Samples), and `receipt` (`challenged_items`, `Executive Digest <= 45` lines; soft-ceiling overrides require explicit `budget_override_reason`).
+2. **Personally Pull `3` Random Concrete Records** via `local-scout.mjs` + `read_file`: `1` primary SSOT definition, `1` downstream consumer/enemy row, and `1` UI/roster/checklist cross-reference. Trace ID, exact name, cost/cap/timing, and prerequisite end-to-end against `SSOT`.
+3. **Validator Ratchet:** If even `1` spot-checked record drifts, halt merge, audit `100%` of that table class, and dispatch `engineer`/`architect` to add a deterministic parser/assertion (`check-sync.mjs` / unit test).
 
 ## Related Playbooks
 
-- [`critical-design-research`](../skills/general/critical-design-research/SKILL.md) — anti-sycophancy & multi-reference design critique.
+- [`critical-design-research`](../skills/general/critical-design-research/SKILL.md) — anti-sycophancy & multi-reference critique.
 - [`sync`](../skills/general/sync/SKILL.md) — bi-directional GDD/registry/code/GitHub sync.
-- [`parallel-dispatch.md`](parallel-dispatch.md) — wave sequencing and `ROLE:`-tagged Context Packets.
+- [`parallel-dispatch.md`](parallel-dispatch.md) — wave sequencing and `ROLE:` Context Packets.

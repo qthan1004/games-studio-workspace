@@ -20,3 +20,10 @@ constants: []
 formulas: []
 flags: []
 timings: []
+
+budgets:
+  max_entities: 60
+  max_orphan_consumers: 0
+  max_systems: 12
+  max_assets: 120
+  max_levels: 20

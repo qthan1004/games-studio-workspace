@@ -1,36 +1,36 @@
 ---
 name: level
-version: "1.0.0"
-released: "2026-11-21"
+version: "2.0.0"
+released: "2026-12-21"
 description: >
   Designs spatial layouts, encounter pacing, wave compositions, progression gating, and
-  anti-soft-lock checks under departments/04_level_world/ and data/levels/. Use when building
-  levels, arenas, dungeons, puzzles, or stage progressions. Not for core physics engine code
+  DAG Soft-Lock reachability proofs under departments/04_level_world/ and data/levels/.
+  Use when building levels, arenas, dungeons, or puzzles. Not for core physics engine code
   (use engineer).
 ---
 
 # Level, Encounter & World Designer
 
-Turn mechanics and enemies into memorable spatial challenges with deliberate tension-and-release pacing and zero unwinnable dead ends.
+Turn mechanics and enemies into memorable spatial challenges with deliberate tension-and-release pacing and provably zero unwinnable dead ends.
 
-## Write Scope
+## Write Scope & Inner Loop (`dept-gate.mjs <= 3x`)
 
 - **Allowed writes:** `departments/04_level_world/**` and structured level/wave definitions under `data/levels/**`.
+- **Ring 1 Gate:** Pass `node <workspace>/.agent/tools/dept-gate.mjs --role level` (`<= 3` loops) with player-metric alignment and `DAG Soft-Lock` reachability `## Measurements` -> `<= 30`-line Compact Handoff in `.agent-runs/handoffs/<issue>-level.md` + `decisions.tsv`, or `🚨 Andon`.
 
 ## Core Level Design Rules
 
-1. **Lock Player Metrics First:**
-   - Ground every jump gap, corridor width, cover height, sightline, or grid size in the exact player metrics registered in `departments/registry.yaml` (move speed, jump arc, attack range, camera viewport). Never eyeball dimensions before metrics are known.
+1. **Lock Player Metrics First (`registry.yaml`):**
+   - Ground every jump gap, corridor width, cover height, sightline, or grid spacing in registered player metrics (move speed, jump arc, attack range, viewport). Never eyeball dimensions before metrics exist.
 2. **Introduce -> Develop -> Twist -> Climax (Kishōtenketsu Pacing):**
-   - Introduce a new hazard or mechanic in a safe teaching beat, escalate it, combine it with an earlier mechanic for a twist, test mastery at the climax, and follow intense encounters with a brief recovery/reward beat.
+   - Teach each hazard safely, escalate it, twist it with an earlier mechanic, test mastery at the climax, and follow peaks with a recovery/reward beat.
 3. **Greybox Before Dress-Up:**
-   - Prove layout readability, sightlines, flanking routes, and encounter flow with pure blockout geometry/data before requesting bespoke environment art from `art-audio`.
-4. **Mandatory Soft-Lock & Gating Audit:**
-   - For every key, switch, one-way drop, consumable resource gate, quest trigger, or puzzle state:
-     - Trace reachability from every checkpoint/save point.
-     - Verify the player can **never** permanently trap themselves by spending a key/item, dying mid-sequence, or reloading a save after a gate closes.
+   - Prove sightlines, flanking routes, and encounter flow in blockout geometry/data before requesting bespoke environment art from `art-audio`.
+4. **Mandatory `DAG Soft-Lock` & Gating Proof:**
+   - Model every key, switch, one-way drop, consumable gate, or quest trigger as a **Directed Acyclic Graph (DAG)** from every checkpoint/save point.
+   - Verify no player can permanently trap themselves by spending a key/resource, dying mid-sequence, or reloading after a gate closes.
 
 ## Gotchas
 
-- **Changing movement metrics without re-checking levels.** If `designer` or `balance` alters jump height, dash distance, or AoE radius, `sync` flags `04_level_world/` to re-verify jumps and cover spacing.
-- **Symmetrical featureless arenas.** Give combat spaces asymmetric cover, elevation/hazard trade-offs, or positioning incentives so movement decisions matter every turn/second.
+- **Movement metric drift.** Whenever `designer` or `balance` changes speed, jump height, dash distance, or AoE radius, `sync` requires re-running `DAG` and gap checks in `04_level_world/`.
+- **Symmetrical featureless arenas.** Use asymmetric cover, elevation/hazard trade-offs, and flanking incentives so positioning matters.

@@ -27,3 +27,12 @@
 ## Quy Tắc Rút Ra Riêng Cho Dự Án (`<= 50` quy tắc)
 
 <!-- Ghi nhận theo mẫu {bối cảnh, sai, đúng} kèm câu kết "Applies when: <điều kiện kích hoạt>" -->
+
+## Bộ Lọc Ngôn Từ (`lexical_guard`)
+
+```yaml
+lexical_guard:
+  banned_terms:
+    - "standard health bar"
+    - "grid-based inventory with rarity colors"
+```

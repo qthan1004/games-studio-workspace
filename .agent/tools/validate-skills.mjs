@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
-const USAGE = `Usage: node validate-skills.mjs [--root <skills-dir>] [--strict] [--json] [--help]
+const USAGE = `Usage: node validate-skills.mjs [--root <skills-dir>] [--strict] [--general-purity] [--json] [--help]
 
 Validates Studio & Project SKILL.md files and cluster README.md roadmaps:
   - Required frontmatter: name, version (SemVer), released (YYYY-MM-DD), description
@@ -11,12 +11,14 @@ Validates Studio & Project SKILL.md files and cluster README.md roadmaps:
   - Line count <= 150 lines (keeps skills concise)
   - No machine-specific absolute paths or file:// URIs
   - Strict mode checks: 'Not for' boundary in description and '## Gotchas' section
+  - General purity mode (--general-purity): scans general/roles skills & workflows for project/vendor leaks
 `;
 
 const { values } = parseArgs({
   options: {
     root: { type: 'string', default: path.resolve(import.meta.dirname, '..', 'skills') },
     strict: { type: 'boolean', default: false },
+    'general-purity': { type: 'boolean', default: false },
     json: { type: 'boolean', default: false },
     help: { type: 'boolean', short: 'h', default: false }
   },
@@ -136,6 +138,31 @@ for (const file of skillFiles) {
     const resolved = path.resolve(path.dirname(file), target);
     if (!fs.existsSync(resolved)) {
       errors.push(`${rel}: broken relative link '${target}'`);
+    }
+  }
+}
+
+// Scan general/roles skills and workflows for project-specific or vendor-specific leaks.
+if (values['general-purity']) {
+  const leakPattern = /\b(Darking Saga|Osterra|RequiredWeapon|AllowedWeapons|Turn-End Active Main-Hand|CA\/AP\/AV|Aether-Magitech|FE10|gpt-6\.1-terra|gpt-6\.2-sol|gpt-6\.2-astra)\b/g;
+  const purityTargets = [];
+  const walkAllMd = dir => {
+    if (!fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walkAllMd(full);
+      else if (entry.isFile() && entry.name.endsWith('.md')) purityTargets.push(full);
+    }
+  };
+  walkAllMd(path.join(rootDir, 'general'));
+  walkAllMd(path.join(rootDir, 'roles'));
+  walkAllMd(path.resolve(rootDir, '..', 'workflows'));
+  for (const file of purityTargets) {
+    const rel = path.relative(process.cwd(), file).replace(/\\/g, '/');
+    const text = fs.readFileSync(file, 'utf8');
+    const matches = [...new Set([...text.matchAll(leakPattern)].map(m => m[0]))];
+    if (matches.length > 0) {
+      errors.push(`${rel}: general-purity violation, leaked project/vendor term(s): ${matches.join(', ')}`);
     }
   }
 }

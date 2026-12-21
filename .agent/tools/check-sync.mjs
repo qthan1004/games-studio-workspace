@@ -104,6 +104,41 @@ if (fs.existsSync(regFile)) {
       }
     }
   }
+
+  // Validate optional budgets block numeric fields in registry.yaml.
+  const budgetMatch = regText.match(/^budgets\s*:\s*\r?\n((?:[ \t]+[^\r\n]+\r?\n?)*)/m);
+  if (budgetMatch) {
+    const blockLines = budgetMatch[1].split(/\r?\n/).filter(l => l.trim() && !/^\s*#/.test(l));
+    for (const line of blockLines) {
+      const kv = line.match(/^\s+([a-zA-Z0-9_]+)\s*:\s*([^\r\n#]+)/);
+      if (!kv) {
+        errors.push(`departments/registry.yaml: malformed budgets entry '${line.trim()}'`);
+        continue;
+      }
+      const num = Number(kv[2].trim());
+      if (!Number.isFinite(num) || num < 0) {
+        errors.push(`departments/registry.yaml: budgets.${kv[1]} must be a non-negative number (got '${kv[2].trim()}')`);
+      }
+    }
+  }
+}
+
+// Validate optional lexical_guard block in STYLE_ANCHOR.md.
+const stylePath = path.join(projectRoot, 'STYLE_ANCHOR.md');
+if (fs.existsSync(stylePath)) {
+  const styleText = fs.readFileSync(stylePath, 'utf8');
+  if (/^\s*lexical_guard\s*:/m.test(styleText)) {
+    const hasBanned = /^\s*banned_terms\s*:/m.test(styleText);
+    if (!hasBanned) {
+      errors.push('STYLE_ANCHOR.md: lexical_guard block must define banned_terms');
+    } else {
+      const emptyInline = /^\s*banned_terms\s*:\s*\[\s*\]/m.test(styleText);
+      const hasItems = /^\s*-\s+\S+/m.test(styleText.slice(styleText.indexOf('banned_terms:'))) || /^\s*banned_terms\s*:\s*\[[^\]]+\]/m.test(styleText);
+      if (!emptyInline && !hasItems) {
+        warnings.push('STYLE_ANCHOR.md: lexical_guard.banned_terms has no items');
+      }
+    }
+  }
 }
 
 const ok = errors.length === 0;

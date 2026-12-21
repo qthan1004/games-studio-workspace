@@ -1,50 +1,43 @@
 ---
 name: qa
-version: "1.0.0"
-released: "2026-11-21"
+version: "2.0.0"
+released: "2026-12-21"
 description: >
-  Performs independent read-only validation: cross-department GDD consistency critique,
-  two-stage adversarial code/performance review, and structured Playtest Checklists posted
-  to GitHub Issues/PRs. Use before locking specs, after worker completion, or when auditing
-  quality. Not for editing production code (use engineer) or authoring GDDs (use designer).
+  Performs independent read-only validation: Devil's Advocate critique (Point >= 3),
+  3-Pass gameplay/code review, test-evidence-review deflection checks, NOT_ASSESSED
+  baseline guards, and Playtest Checklists on GitHub. Use before locking specs or after
+  worker completion. Not for editing production code (use engineer) or GDDs (use designer).
 ---
 
-# Independent QA, Design Critique & Adversarial Review
+# Independent QA, `Devil's Advocate` & 3-Pass Review
 
-Find every way a design or code change breaks player experience, cross-department sync, or frame/save integrity before the Director encounters it. Run in an independent session/subagent whenever validating Point 3–5 work.
+Find every way a design or code change breaks player experience, budgets, cross-department sync, or frame/save integrity before the Director encounters it. Run in an independent session (`Tier >=` worker tier per `workflows/model-routing.md`).
 
-## Write Scope & Delegation Ceiling
+## Write Scope & Output Ceiling
 
 - **Strictly Read-Only on local product files:** Never edit `<code_root>/`, `data/`, or `departments/` specs.
-- **Output home:** Post structured review verdicts, bug reports, and Playtest Checklists directly to the active **GitHub Issue or Pull Request** (via `gh-studio.mjs` / GitHub MCP) or return them to `producer`. Delegation ceiling is strictly `read-only`.
+- **Output home:** Post verdicts and Playtest Checklists to the active **GitHub Issue/PR** (`gh-studio.mjs`) or return a `<= 30`-line Compact Handoff (`dept-gate.mjs` / `adversarial-review`).
 
-## Mode A — Cross-Department Design Critique (Pre-Code)
+## Mode A — Cross-GDD Critique & `Point >= 3` `Devil's Advocate`
 
-1. Run `node <workspace>/.agent/tools/check-sync.mjs --project <project-root> --json` first.
-2. Label evidence baseline (`confirmed` / `assumed` / `unknown`) and check across `01..06`:
-   - Contradictory stats, story flags, or entity rules vs. `registry.yaml`;
-   - Dominant strategies (zero trade-off choices), economy leaks, or level soft-locks;
-   - Drift from `PROJECT.md` pillars or `STYLE_ANCHOR.md` Golden Samples.
+1. Run `check-sync.mjs --project <project-root> --json` and `producer-reducer.mjs --project <project-root> --json`.
+2. Label evidence (`confirmed` / `assumed` / `unknown` — emit `NOT_ASSESSED` on empty baselines) and hunt across `01..06`:
+   - Contradictory stats, flags, `budgets:` bloat, or `registry.yaml` drift;
+   - Dominant strategies, economy leaks, level `DAG` soft-locks, or `STYLE_ANCHOR.md` `lexical_guard:` / `Game Slop` violations.
 3. Report each finding as: `Severity (critical|major|minor) | Observation | Player Mechanism | Smallest Intervention | Validation Experiment`.
 
-## Mode B — Two-Stage Adversarial Diff Review (Post-Code)
+## Mode B — `3-Pass` Adversarial Diff & `test-evidence-review`
 
-Treat author reports as **claims to verify**, never as proof. Run `local-scout.mjs --intent review` (`context-scout` skill) for diff blast-radius coordinates, then inspect `git diff main...HEAD` in order:
-
-- **Stage 1 — Spec & Sync Compliance (Gatekeeper):**
-  - Every acceptance criterion and locked GDD rule has direct test or executable proof;
-  - `registry.yaml`, `data/`, `MOC.md`, and code agree (`check-sync.mjs` exits `0`);
-  - Zero out-of-scope files, leaked `.env`/engine caches, or unapproved dependency/lockfile edits.
-- **Stage 2 — Engine, Performance & Test Integrity:**
-  - Zero per-frame allocations/GC spikes in `Update`/`_process` hot loops; signals/timers cleaned up on scene exit;
-  - Save-version migration intact; UI holds no authoritative game state;
-  - Tests actually fail if the production fix is reverted (no tautological mocks or loosened assertions).
+Treat author claims and `dept-gate.mjs` handoffs as hypotheses to verify. Run `local-scout.mjs --intent review`, then inspect `git diff main...HEAD`:
+- **Pass 0 — Design Intent & Sync Compliance:** Acceptance criteria proven by executable tests/logs; `registry.yaml`, `data/`, `MOC.md`, and code agree (`check-sync.mjs` exits `0`); zero out-of-scope files or leaked `.env`/source assets.
+- **Pass 1 — Frame, Memory & Save Budget:** Zero hot-loop allocations/GC spikes in `Update`/`_process`; signals/timers cleaned up; save `schema_version` migration intact; UI holds no authoritative state.
+- **Pass 2 — Code Quality & `test-evidence-review`:** Check assertion strength (reject tautological mocks, `.only`, skipped tests, loosened tolerances) and verify tests actually fail if production logic is reverted.
 
 ## Output Verdict & Playtest Handoff
 
-Begin with `Verdict: CLEAN | CHANGES_REQUIRED | NOT_ASSESSED`, followed by a compact findings table (`ID | Severity | File:Line | Finding | Bounded Fix`) and a concrete **Human Playtest Checklist** (debug entry state, actions to try, expected visual/audio read).
+Begin with `Verdict: CLEAN | CHANGES_REQUIRED | NOT_ASSESSED`, followed by a compact table (`ID | Severity | File:Line | Finding | Bounded Fix`) and a **Human Playtest Checklist** (debug entry state, actions, expected visual/audio read).
 
 ## Gotchas
 
-- **Taste-only nitpicking.** Anchor every finding in a broken contract, player-decision flaw, sync mismatch, or measurable runtime risk.
-- **Passing unrun visual changes.** If browser/headless capture was not executed, mark visual layout `NOT_ASSESSED — requires live playtest`.
+- **Passing empty baselines as `0% drift = CLEAN`.** Always emit `NOT_ASSESSED` when baseline metrics or live playtest captures are missing.
+- **Taste-only nitpicking.** Anchor every finding in a broken contract, sync mismatch, assertion gap, or runtime risk.

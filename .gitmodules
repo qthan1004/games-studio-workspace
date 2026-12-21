@@ -2,3 +2,7 @@
 	path = Projects/virtual-agent-office
 	url = git@github.com:qthan1004/virtual-agent-office.git
 	branch = main
+[submodule "Projects/Osterra Chronicles/Darking Saga"]
+	path = Projects/Osterra Chronicles/Darking Saga
+	url = git@github.com:qthan1004/darking-saga.git
+	branch = main

@@ -10,4 +10,4 @@ Isolated staging and cooking directory for **experimental / project-specific Age
 
 ## Active Project Sandboxes
 
-- [`project-1001/`](./project-1001/README.md) — Pre-production & Pilot-driven skill slots for **Project 1001** (*Covenant of Ashes*).
+- [`darking-saga/`](./darking-saga/README.md) — Pre-production & Pilot-driven skill slots for **Osterra Chronicles: Darking Saga** *(paired with project-local specialist contracts at `Projects/Osterra Chronicles/Darking Saga/.agent/skills/darking-srpg-contracts`)*.

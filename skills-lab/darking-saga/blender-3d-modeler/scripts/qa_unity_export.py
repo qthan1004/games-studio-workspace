@@ -26,6 +26,8 @@ def parse_cli_args(argv=None):
     parser.add_argument("--max-materials", type=int, default=1)
     parser.add_argument("--epsilon", type=float, default=1e-4)
     parser.add_argument("--allow-boundaries", action="store_true")
+    parser.add_argument("--ignore-studio", action="store_true")
+    parser.add_argument("--include-prefix", type=str, default="")
     parser.add_argument("--sidecar", type=str, default="")
     parser.add_argument("--json", action="store_true")
     return parser.parse_args(script_args)
@@ -70,7 +72,18 @@ def _count_tris_and_non_manifold(obj, depsgraph, bmesh_mod, allow_boundaries):
             eval_obj.to_mesh_clear()
 
 
-def inspect_scene(budget_tris=15000, max_materials=1, epsilon=1e-4, allow_boundaries=False):
+STUDIO_PREFIXES = ("BP_", "Studio_", "GridLine_", "Macro_", "Cam_")
+SOCKET_PREFIXES = ("Socket_", "Sock")
+
+
+def inspect_scene(
+    budget_tris=15000,
+    max_materials=1,
+    epsilon=1e-4,
+    allow_boundaries=False,
+    ignore_studio=False,
+    include_prefix="",
+):
     # Import bpy and bmesh lazily so module import never fails outside a Blender runtime.
     try:
         import bmesh
@@ -78,7 +91,7 @@ def inspect_scene(budget_tris=15000, max_materials=1, epsilon=1e-4, allow_bounda
     except ImportError as exc:
         return {
             "tool": "qa_unity_export",
-            "version": "0.1.0",
+            "version": "0.2.0",
             "ok": False,
             "error": f"bpy_unavailable: {exc}",
             "violations": [{"code": "BPY_UNAVAILABLE", "message": "Run inside Blender (--background --python)."}],
@@ -89,7 +102,18 @@ def inspect_scene(budget_tris=15000, max_materials=1, epsilon=1e-4, allow_bounda
     blend_raw = getattr(bpy.data, "filepath", "") or ""
     blend_name = Path(blend_raw).name if blend_raw else "<unsaved.blend>"
     depsgraph = bpy.context.evaluated_depsgraph_get() if hasattr(bpy, "context") and hasattr(bpy.context, "evaluated_depsgraph_get") else None
-    mesh_objects = sorted((o for o in bpy.data.objects if getattr(o, "type", "") == "MESH"), key=lambda o: o.name)
+    all_meshes = (o for o in bpy.data.objects if getattr(o, "type", "") == "MESH")
+    if ignore_studio:
+        all_meshes = (o for o in all_meshes if not o.name.startswith(STUDIO_PREFIXES))
+    if include_prefix:
+        all_meshes = (o for o in all_meshes if o.name.startswith(include_prefix))
+    mesh_objects = sorted(all_meshes, key=lambda o: o.name)
+
+    unparented_sockets = sorted(
+        o.name
+        for o in bpy.data.objects
+        if getattr(o, "type", "") == "EMPTY" and o.name.startswith(SOCKET_PREFIXES) and getattr(o, "parent", None) is None
+    )
 
     unique_materials = set()
     max_object_slots = 0
@@ -164,17 +188,27 @@ def inspect_scene(budget_tris=15000, max_materials=1, epsilon=1e-4, allow_bounda
     if not mesh_objects:
         violations.append({"code": "NO_MESH_OBJECTS", "message": "Scene contains zero MESH objects."})
     if total_tris > budget_tris:
+        ratio = round(budget_tris / max(1, total_tris), 4)
         violations.append({
             "code": "TRIS_OVER_BUDGET",
             "message": f"total_tris ({total_tris}) exceeds budget_tris ({budget_tris}).",
         })
-        _add_fix(f'blender --background "{blend_name}" --python scripts/decimate_to_budget.py -- --budget-tris {budget_tris}')
+        _add_fix(
+            f'blender --background "{blend_name}" --python-expr '
+            f'"import bpy; [setattr(o.modifiers.new(\'DecimateQA\', \'DECIMATE\'), \'ratio\', {ratio}) '
+            f'for o in bpy.data.objects if o.type==\'MESH\']; bpy.ops.wm.save_mainfile()"'
+        )
     if material_count > max_materials or empty_slot_objects:
         violations.append({
             "code": "MATERIALS_OVER_BUDGET",
             "message": f"material_count ({material_count}) exceeds max_materials ({max_materials}) or has empty slots ({empty_slot_objects}).",
         })
-        _add_fix(f'blender --background "{blend_name}" --python scripts/merge_vrm_atlas.py -- --max-materials {max_materials}')
+        _add_fix(
+            f'blender --background "{blend_name}" --python-expr '
+            '"import bpy; m=bpy.data.materials[0] if bpy.data.materials else None; '
+            '[setattr(o.data.materials, \'0\', m) for o in bpy.data.objects if o.type==\'MESH\' and m]; '
+            'bpy.ops.wm.save_mainfile()"'
+        )
     if unapplied_scale_objects or unapplied_rotation_objects:
         violations.append({
             "code": "UNAPPLIED_TRANSFORMS",
@@ -198,10 +232,21 @@ def inspect_scene(budget_tris=15000, max_materials=1, epsilon=1e-4, allow_bounda
             'bmesh.ops.recalc_face_normals(_, faces=_.faces), _.to_mesh(o.data), _.free()) '
             'for o in bpy.data.objects if o.type==\'MESH\']; bpy.ops.wm.save_mainfile()"'
         )
+    if unparented_sockets:
+        violations.append({
+            "code": "UNPARENTED_SOCKETS",
+            "message": f"Socket empties have no parent bone/object: {unparented_sockets}.",
+        })
+        _add_fix(
+            f'blender --background "{blend_name}" --python-expr '
+            '"import bpy; arm=next(o for o in bpy.data.objects if o.type==\'ARMATURE\'); '
+            '[setattr(s, \'parent\', arm) for s in bpy.data.objects if s.type==\'EMPTY\' and s.name.startswith((\'Socket_\',\'Sock\')) and s.parent is None]; '
+            'bpy.ops.wm.save_mainfile()"'
+        )
 
     return {
         "tool": "qa_unity_export",
-        "version": "0.1.0",
+        "version": "0.2.0",
         "blend_file": blend_name,
         "ok": len(violations) == 0,
         "budgets": {
@@ -209,6 +254,8 @@ def inspect_scene(budget_tris=15000, max_materials=1, epsilon=1e-4, allow_bounda
             "max_materials": max_materials,
             "epsilon": epsilon,
             "allow_boundaries": allow_boundaries,
+            "ignore_studio": ignore_studio,
+            "include_prefix": include_prefix,
         },
         "summary": {
             "mesh_count": len(mesh_objects),
@@ -217,6 +264,7 @@ def inspect_scene(budget_tris=15000, max_materials=1, epsilon=1e-4, allow_bounda
             "material_count": material_count,
             "unique_materials": sorted(unique_materials),
             "non_manifold_edges": total_non_manifold,
+            "unparented_sockets": unparented_sockets,
         },
         "objects": object_reports,
         "violations": violations,
@@ -246,6 +294,8 @@ def main(argv=None):
         max_materials=args.max_materials,
         epsilon=args.epsilon,
         allow_boundaries=args.allow_boundaries,
+        ignore_studio=args.ignore_studio,
+        include_prefix=args.include_prefix,
     )
     rendered = json.dumps(report, indent=2)
     if args.sidecar:

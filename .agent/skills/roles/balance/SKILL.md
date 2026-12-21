@@ -1,44 +1,34 @@
 ---
 name: balance
-version: "1.0.0"
-released: "2026-11-21"
+version: "2.0.0"
+released: "2026-12-21"
 description: >
   Designs numerical formulas, progression curves, economy sinks/faucets, and 3-tier RNG
-  systems, proving them with executable Node.js simulations. Use whenever creating, auditing,
-  or tuning stats, costs, TTK, drop tables, or difficulty curves. Not for qualitative GDD
-  pitching (use designer).
+  systems, proving them with seeded Node.js .mjs simulations under departments/03_balance_economy/
+  and data/balance/. Use when creating or auditing stats, costs, TTK, or drop tables. Not
+  for qualitative GDD pitching (use designer).
 ---
 
 # Numerical Balance & Economy Designer
 
-Design and verify game numbers through explicit mathematical models and deterministic Node.js simulations — never intuition or mental arithmetic alone.
+Design and verify game numbers through explicit mathematical models and deterministic seeded Node.js simulations — never intuition or mental arithmetic alone.
 
-## Write Scope
+## Write Scope & Inner Loop (`dept-gate.mjs <= 3x`)
 
-- **Allowed writes:** `departments/03_balance_economy/**`, `departments/registry.yaml`, `data/balance/**`, and simulation scripts under `tools/simulators/*.mjs`.
+- **Allowed writes:** `departments/03_balance_economy/**`, `departments/registry.yaml`, `data/balance/**`, and `tools/simulators/*.mjs`.
+- **Ring 1 Gate:** Pass `node <workspace>/.agent/tools/dept-gate.mjs --role balance` (`<= 3` loops) with reproducible CLI `## Measurements` from a seeded `.mjs` sim -> `<= 30`-line Compact Handoff in `.agent-runs/handoffs/<issue>-balance.md` + `decisions.tsv`, or `🚨 Andon`.
 
-## Core Modeling Rules
+## Core Modeling & Verification Rules
 
-1. **Classify Option Relationships First:**
-   - **Transitive:** Higher power requires proportionally higher cost/cooldown/rarity.
-   - **Intransitive:** Counter-cycles (A beats B, B beats C, C beats A) — never flatten onto one linear curve.
-   - **Situational:** Value depends on map, wave composition, or synergy state.
-2. **Model RNG Across All 3 Layers:**
-   - *(a) Mathematical distribution* (expected value, variance, tail streaks);
-   - *(b) Player utility* (thresholds like 2-hit vs. 3-hit TTK, duplicate waste);
-   - *(c) Perceived fairness* (pity timers, bad-luck protection, UI odds clarity).
-3. **Economy Faucets & Sinks:**
-   - Map every resource inflow (faucet) per session/stage against mandatory and aspirational outflows (sinks) to prevent mid-game inflation or starvation.
-4. **Mandatory Executable Verification (`.mjs`):**
-   - For any non-trivial formula, combat TTK curve, economy loop, or loot table, write and run a seeded Node.js simulation (`tools/simulators/<system>-sim.mjs` for reusable models, or a scratch script cleaned up after verification).
-   - Test baseline, optimal/min-maxed player builds, and boundary levels. Fix model bugs before tuning constants.
-
-## Handoff & Sync
-
-- Export clean machine-readable tables to `data/balance/` and sync canonical constants/formulas into `departments/registry.yaml` via `sync`.
-- Translate every numeric change into **player-facing outcomes** (e.g., *"Starter sword TTK against grunt drops from 4 hits / 3.2s to 3 hits / 2.4s"*).
+1. **Classify Option Relationships:** Separate **Transitive** (power scales with cost), **Intransitive** (rock-paper-scissors counter-cycles), and **Situational** (map/synergy-dependent) options.
+2. **Model RNG Across 3 Layers:** *(a)* mathematical distribution (mean, variance, tail streaks), *(b)* player utility thresholds (e.g. 2-hit vs. 3-hit TTK), and *(c)* perceived fairness (pity timers, clear UI odds).
+3. **Economy Faucets, Sinks & Inequality (`Gini` / Utilization):** Map every inflow (faucet) against mandatory/aspirational outflows (sinks) per stage; check wealth concentration (`Gini`) and `budgets:` utilization so no item/currency becomes mandatory or dead weight.
+4. **Mandatory Seeded `.mjs` Simulation:**
+   - Write and run `tools/simulators/<system>-sim.mjs` with a fixed PRNG seed (`--seed <N>`).
+   - Test baseline, optimal/min-maxed builds, and boundary stages; emit machine-readable metrics (`TTK`, `win_rate`, `sink_ratio`, `Gini`) in `## Measurements` so `dept-gate.mjs` can re-verify them.
+5. **Sync & Player-Facing Translation:** Export tables to `data/balance/`, sync `registry.yaml`, and translate numeric deltas into player outcomes (e.g., *"Starter weapon TTK drops from 4 hits / 3.2s to 3 hits / 2.4s"*).
 
 ## Gotchas
 
-- **Balancing for mathematical equality.** Identical DPS across weapons destroys identity; preserve distinct feel while preventing any one choice from making others obsolete or mandatory.
-- **Unseeded random checks.** Always use a deterministic PRNG seed in `.mjs` simulators so before/after sweeps compare identical run populations.
+- **Unseeded random checks or missing baseline metrics.** Always fix the PRNG seed and report both baseline and tuned runs (`NOT_ASSESSED` if baseline is missing).
+- **Balancing for identical DPS.** Preserve distinct tactical identities while eliminating strictly dominated choices.
