@@ -435,3 +435,115 @@ test('validate-skills --general-purity catches leaked terms & setup-codex-skills
     fs.rmSync(ws, { recursive: true, force: true });
   }
 });
+
+test('clean-evidence: excludes sqlite by default, groups WAL atomically, walks nested projects, skips git-tracked', () => {
+  const ws = makeTempDir('gs-clean-adv-');
+  try {
+    const scoutDir = path.join(ws, '.agent-runs', 'context-scout');
+    const nestedHandoffs = path.join(ws, 'Projects', 'A', 'B', '.agent-runs', 'handoffs');
+    fs.mkdirSync(scoutDir, { recursive: true });
+    fs.mkdirSync(nestedHandoffs, { recursive: true });
+
+    const past = new Date(Date.now() - 10 * 86400000);
+    const mid = new Date(Date.now() - 5 * 86400000);
+
+    // Newest sqlite group where .sqlite is older than .sqlite-wal.
+    const curDb = path.join(scoutDir, 'context-index.sqlite');
+    const curWal = path.join(scoutDir, 'context-index.sqlite-wal');
+    const curShm = path.join(scoutDir, 'context-index.sqlite-shm');
+    fs.writeFileSync(curDb, 'db', 'utf8');
+    fs.writeFileSync(curWal, 'wal', 'utf8');
+    fs.writeFileSync(curShm, 'shm', 'utf8');
+    fs.utimesSync(curDb, mid, mid);
+
+    // Older sqlite group that should be deleted atomically under --scope all.
+    const oldDb = path.join(scoutDir, 'old-index.sqlite');
+    const oldWal = path.join(scoutDir, 'old-index.sqlite-wal');
+    const oldShm = path.join(scoutDir, 'old-index.sqlite-shm');
+    for (const f of [oldDb, oldWal, oldShm]) {
+      fs.writeFileSync(f, 'old', 'utf8');
+      fs.utimesSync(f, past, past);
+    }
+
+    // Nested 2-level project .agent-runs files.
+    const nestedOld = path.join(nestedHandoffs, '1-old.md');
+    const nestedNew = path.join(nestedHandoffs, '2-new.md');
+    fs.writeFileSync(nestedOld, 'old', 'utf8');
+    fs.writeFileSync(nestedNew, 'new', 'utf8');
+    fs.utimesSync(nestedOld, past, past);
+
+    // Git-tracked file in .agent-runs/handoffs must be skipped.
+    const mainHandoffs = path.join(ws, '.agent-runs', 'handoffs');
+    fs.mkdirSync(mainHandoffs, { recursive: true });
+    const trackedOld = path.join(mainHandoffs, 'tracked.md');
+    const untrackedNew = path.join(mainHandoffs, 'latest.md');
+    fs.writeFileSync(trackedOld, 'tracked', 'utf8');
+    fs.utimesSync(trackedOld, past, past);
+    spawnSync('git', ['init'], { cwd: ws });
+    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: ws });
+    spawnSync('git', ['config', 'user.name', 'Test'], { cwd: ws });
+    spawnSync('git', ['add', '.agent-runs/handoffs/tracked.md'], { cwd: ws });
+    spawnSync('git', ['commit', '-m', 'track'], { cwd: ws });
+    fs.writeFileSync(untrackedNew, 'latest', 'utf8');
+
+    // (a) Default --dry-run excludes all .sqlite* files.
+    let res = runNode(path.join(TOOLS_DIR, 'clean-evidence.mjs'), ['--workspace', ws, '--json']);
+    assert.equal(res.status, 0);
+    const dryOut = JSON.parse(res.stdout);
+    assert.equal(dryOut.dryRun, true);
+    assert.ok(!dryOut.candidates.some(c => c.includes('.sqlite')));
+
+    // (b) & (c) Default scopes --apply cleans nested 2-level project and skips git-tracked.
+    res = runNode(path.join(TOOLS_DIR, 'clean-evidence.mjs'), ['--workspace', ws, '--apply', '--json']);
+    assert.equal(res.status, 0);
+    const applyDefault = JSON.parse(res.stdout);
+    assert.equal(fs.existsSync(nestedOld), false);
+    assert.equal(fs.existsSync(nestedNew), true);
+    assert.ok(applyDefault.skippedTrackedCount >= 1);
+    assert.equal(fs.existsSync(trackedOld), true);
+    assert.equal(fs.existsSync(oldDb), true);
+
+    // (a) --scope all --apply handles .sqlite/.sqlite-wal/.sqlite-shm atomically.
+    res = runNode(path.join(TOOLS_DIR, 'clean-evidence.mjs'), ['--workspace', ws, '--scope', 'all', '--apply', '--json']);
+    assert.equal(res.status, 0);
+    assert.equal(fs.existsSync(curDb), true);
+    assert.equal(fs.existsSync(curWal), true);
+    assert.equal(fs.existsSync(curShm), true);
+    assert.equal(fs.existsSync(oldDb), false);
+    assert.equal(fs.existsSync(oldWal), false);
+    assert.equal(fs.existsSync(oldShm), false);
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('check-sync: accepts *_gate string metadata in budgets while rejecting invalid numeric budgets', () => {
+  const ws = makeTempDir('gs-sync-');
+  const proj = path.join(ws, 'Projects', 'test-game');
+  createMinimalProject(proj);
+
+  try {
+    const regPath = path.join(proj, 'departments', 'registry.yaml');
+    fs.appendFileSync(regPath, '  paper_gdd_hold_gate: "ACTIVE_HOLD"\n', 'utf8');
+
+    let res = runNode(path.join(TOOLS_DIR, 'check-sync.mjs'), ['--project', proj, '--json']);
+    assert.equal(res.status, 0);
+    assert.equal(JSON.parse(res.stdout).ok, true);
+
+    // Invalid negative numeric budget must fail.
+    const badNeg = fs.readFileSync(regPath, 'utf8').replace('max_entities: 10', 'max_entities: -1');
+    fs.writeFileSync(regPath, badNeg, 'utf8');
+    res = runNode(path.join(TOOLS_DIR, 'check-sync.mjs'), ['--project', proj, '--json']);
+    assert.equal(res.status, 1);
+    assert.ok(JSON.parse(res.stdout).errors.some(e => e.includes('budgets.max_entities')));
+
+    // Invalid string in numeric budget must fail.
+    const badStr = badNeg.replace('max_entities: -1', 'max_entities: "ten"');
+    fs.writeFileSync(regPath, badStr, 'utf8');
+    res = runNode(path.join(TOOLS_DIR, 'check-sync.mjs'), ['--project', proj, '--json']);
+    assert.equal(res.status, 1);
+    assert.ok(JSON.parse(res.stdout).errors.some(e => e.includes('budgets.max_entities')));
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
+});

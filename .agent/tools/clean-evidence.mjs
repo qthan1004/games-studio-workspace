@@ -11,7 +11,7 @@ Defaults to --dry-run unless --apply is explicitly passed.
 
 Options:
   --workspace <path>        Workspace root (default: repo root)
-  --scope <list|all>        Comma-separated: handoffs,gates,decisions,sim-reports,patches or all (default: all)
+  --scope <list|all>        Comma-separated: handoffs,gates,decisions,sim-reports,patches,scout-db or all (default: handoffs,gates,decisions,sim-reports,patches)
   --older-than-days <N>     Only target files older than N days (default: 0)
   --keep-latest <K>         Preserve K newest files per group/project (default: 1)
   --dry-run                 Preview deletions without removing files (default)
@@ -20,10 +20,12 @@ Options:
   --help, -h                Show this help message
 `;
 
+const DEFAULT_SCOPES = ['handoffs', 'gates', 'decisions', 'sim-reports', 'patches'];
+
 const { values } = parseArgs({
   options: {
     workspace: { type: 'string', default: path.resolve(import.meta.dirname, '..', '..') },
-    scope: { type: 'string', default: 'all' },
+    scope: { type: 'string', default: DEFAULT_SCOPES.join(',') },
     'older-than-days': { type: 'string', default: '0' },
     'keep-latest': { type: 'string', default: '1' },
     'dry-run': { type: 'boolean', default: false },
@@ -43,7 +45,7 @@ const dryRun = !values.apply || values['dry-run'];
 const workspaceReal = fs.realpathSync.native(path.resolve(values.workspace));
 const rawScopes = values.scope.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
 const isAll = rawScopes.includes('all');
-const scopes = new Set(isAll ? ['handoffs', 'gates', 'decisions', 'sim-reports', 'patches'] : rawScopes);
+const scopes = new Set(isAll ? [...DEFAULT_SCOPES, 'scout-db'] : rawScopes);
 const olderThanDays = Math.max(0, Number(values['older-than-days']) || 0);
 const keepLatest = Math.max(0, Number.parseInt(values['keep-latest'] || '1', 10));
 const cutoffMs = olderThanDays > 0 ? Date.now() - olderThanDays * 86400000 : Infinity;
@@ -52,7 +54,7 @@ function isInsideRunsDir(realFile) {
   const rel = path.relative(workspaceReal, realFile).replace(/\\/g, '/');
   if (rel.startsWith('..') || path.isAbsolute(rel)) return false;
   if (/^(departments|documents|data|src)\//i.test(rel)) return false;
-  return rel.startsWith('.agent-runs/') || /^Projects\/[^/]+\/\.agent-runs\//i.test(rel);
+  return rel.startsWith('.agent-runs/') || /^Projects\/(?:[^/]+\/){1,3}\.agent-runs\//i.test(rel);
 }
 
 function isGitTracked(filePath) {
@@ -70,18 +72,26 @@ function listFiles(dir) {
   return out;
 }
 
+const SKIP_DIRS = new Set(['node_modules', '.git', 'Library', 'Temp', 'dist']);
+
 function collectRunsRoots() {
   const roots = [];
   const mainRuns = path.join(workspaceReal, '.agent-runs');
   if (fs.existsSync(mainRuns)) roots.push(mainRuns);
   const projectsDir = path.join(workspaceReal, 'Projects');
-  if (fs.existsSync(projectsDir)) {
-    for (const entry of fs.readdirSync(projectsDir, { withFileTypes: true })) {
+  function walkProjects(dir, depth) {
+    if (depth > 3 || !fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
-      const projRuns = path.join(projectsDir, entry.name, '.agent-runs');
-      if (fs.existsSync(projRuns)) roots.push(projRuns);
+      if (entry.name === '.agent-runs') {
+        roots.push(path.join(dir, entry.name));
+        continue;
+      }
+      if (SKIP_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
+      walkProjects(path.join(dir, entry.name), depth + 1);
     }
   }
+  walkProjects(projectsDir, 0);
   return roots;
 }
 
@@ -89,26 +99,35 @@ const candidates = [];
 const preserved = [];
 const skippedTracked = [];
 
-function enqueueGroup(files, keepCount) {
-  const withStat = files.map(f => ({ file: f, mtimeMs: fs.statSync(f).mtimeMs })).sort((a, b) => b.mtimeMs - a.mtimeMs);
+function enqueueAtomicGroups(groups, keepCount) {
+  const withStat = groups
+    .filter(g => g.length > 0)
+    .map(files => ({
+      files,
+      mtimeMs: Math.max(...files.map(f => fs.statSync(f).mtimeMs))
+    }))
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+
   for (let i = 0; i < withStat.length; i++) {
-    const item = withStat[i];
-    if (i < keepCount) {
-      preserved.push(item.file);
+    const group = withStat[i];
+    if (i < keepCount || group.mtimeMs > cutoffMs) {
+      preserved.push(...group.files);
       continue;
     }
-    if (item.mtimeMs > cutoffMs) {
-      preserved.push(item.file);
-      continue;
+    for (const file of group.files) {
+      const real = fs.realpathSync.native(file);
+      if (!isInsideRunsDir(real)) continue;
+      if (isGitTracked(real)) {
+        skippedTracked.push(real);
+        continue;
+      }
+      candidates.push(real);
     }
-    const real = fs.realpathSync.native(item.file);
-    if (!isInsideRunsDir(real)) continue;
-    if (isGitTracked(real)) {
-      skippedTracked.push(real);
-      continue;
-    }
-    candidates.push(real);
   }
+}
+
+function enqueueGroup(files, keepCount) {
+  enqueueAtomicGroups(files.map(f => [f]), keepCount);
 }
 
 for (const runsRoot of collectRunsRoots()) {
@@ -135,11 +154,18 @@ for (const runsRoot of collectRunsRoots()) {
   }
   if (scopes.has('sim-reports')) {
     enqueueGroup(listFiles(runsRoot).filter(f => f.endsWith('.log')), keepLatest);
-    const scoutFiles = listFiles(path.join(runsRoot, 'context-scout')).filter(f => {
-      if (f.endsWith('.jsonl')) return true;
-      return isAll && /\.sqlite/.test(path.basename(f));
-    });
-    enqueueGroup(scoutFiles, keepLatest);
+    enqueueGroup(listFiles(path.join(runsRoot, 'context-scout')).filter(f => f.endsWith('.jsonl')), keepLatest);
+  }
+  if (scopes.has('scout-db')) {
+    const dbFiles = listFiles(path.join(runsRoot, 'context-scout')).filter(f => /\.sqlite(?:-(?:wal|shm))?$/i.test(path.basename(f)));
+    // Group SQLite WAL companions by base name so keep-latest never splits .sqlite from -wal/-shm.
+    const byBase = new Map();
+    for (const f of dbFiles) {
+      const base = f.replace(/\.(sqlite)(?:-(?:wal|shm))?$/i, '.$1');
+      if (!byBase.has(base)) byBase.set(base, []);
+      byBase.get(base).push(f);
+    }
+    enqueueAtomicGroups([...byBase.values()], keepLatest);
   }
 }
 

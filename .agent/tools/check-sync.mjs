@@ -115,9 +115,17 @@ if (fs.existsSync(regFile)) {
         errors.push(`departments/registry.yaml: malformed budgets entry '${line.trim()}'`);
         continue;
       }
-      const num = Number(kv[2].trim());
-      if (!Number.isFinite(num) || num < 0) {
-        errors.push(`departments/registry.yaml: budgets.${kv[1]} must be a non-negative number (got '${kv[2].trim()}')`);
+      const key = kv[1];
+      const rawVal = kv[2].trim();
+      if (key.endsWith('_gate')) {
+        if (!rawVal.replace(/^["']|["']$/g, '').trim()) {
+          errors.push(`departments/registry.yaml: budgets.${key} must be a non-empty string`);
+        }
+        continue;
+      }
+      const num = Number(rawVal);
+      if (rawVal === '' || !Number.isFinite(num) || num < 0) {
+        errors.push(`departments/registry.yaml: budgets.${key} must be a non-negative number (got '${rawVal}')`);
       }
     }
   }
