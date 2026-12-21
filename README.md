@@ -1,34 +1,36 @@
 # Games Studio Workspace
 
-A genre-agnostic, engine-agnostic AI Game Studio workspace where specialized agents collaborate across real studio departments under strict synchronization and quality guardrails.
+A genre-agnostic, engine-agnostic AI Game Studio workspace where specialized agents collaborate across real studio departments under strict synchronization, 2-Ring verification, and quality guardrails.
 
 ## Purpose & Scope
 
 This repository contains **only the studio operating system** — skills, workflows, Node.js tools, lifecycle hooks, templates, and architecture documentation. It contains **zero game source code**.
 
+- **Single-Chat `producer` Captain:** For `Point >= 2` work, one human-facing `producer` session orchestrates all specialist subagents via `ROLE:` Context Packets, `dept-gate.mjs` (Inner Loop), and `producer-reducer.mjs` (Outer Gate).
 - **Skills (`.agent/skills/`)** — Split into two clean clusters with fast-scan `README.md` roadmaps:
-  - [`general/`](.agent/skills/general/README.md): Universal rules enforced across every role (`guardrails`, `sync`, `taste`, `clarify`, `character-gen`, `git`, `mr`, `adversarial-review`, `hygiene`, `cli-bridge`).
-  - [`roles/`](.agent/skills/roles/README.md): Department playbooks (`producer`, `research`, `narrative`, `designer`, `balance`, `level`, `art-audio`, `architect`, `engineer`, `qa`).
-- **Workflows (`.agent/workflows/`)** — Multi-step studio procedures (`overview-plan`, `bootstrap-project`, `parallel-dispatch`, `multi-view-character`, `distill-taste`, `polish-scorecard`, `release-version`).
-- **Experimental Skills Lab (`skills-lab/`)** — Isolated staging sandbox for experimental or project-specific skills (`skills-lab/<project>/`) kept outside `.agent/skills/` to prevent auto-discovery pollution during standard studio sessions.
+  - [`general/`](.agent/skills/general/README.md) (`13` skills): Universal rules enforced across every role (`guardrails`, `critical-design-research`, `sync`, `taste`, `clarify`, `character-gen`, `git`, `mr`, `adversarial-review`, `hygiene`, `cli-bridge`, `context-scout`, `clean-evidence`).
+  - [`roles/`](.agent/skills/roles/README.md) (`10` roles): Department playbooks (`producer`, `research`, `narrative`, `designer`, `balance`, `level`, `art-audio`, `architect`, `engineer`, `qa`).
+- **Per-Game Specialist Tier (`Projects/<game>/.agent/skills/`):** Engine- and genre-specific skills live inside each standalone game repository, keeping the workspace `100%` general.
+- **Workflows (`.agent/workflows/`)** — Multi-step studio procedures (`overview-plan`, `bootstrap-project`, `parallel-dispatch`, `executive-consistency-audit`, `model-routing`, `context-scout`, `multi-view-character`, `distill-taste`, `polish-scorecard`, `release-version`).
+- **Experimental Skills Lab (`skills-lab/`)** — Isolated staging sandbox for experimental skills (`skills-lab/<project>/`) kept outside `.agent/skills/` to prevent auto-discovery pollution during standard studio sessions.
 - **Tools & Hooks (`.agent/tools/`, `.agent/hooks/`)** — 100% unified zero-dependency **Node.js ESM (`.mjs`)** CLI utilities and lifecycle guards.
 - **Studio Documentation (`documents/`)**:
   - Practical Usage Guide (Vietnamese): [`documents/studio-usage-guide.md`](documents/studio-usage-guide.md)
   - Master Architecture Blueprint (Vietnamese): [`documents/game-studio-architecture-blueprint.md`](documents/game-studio-architecture-blueprint.md)
 
-## Codex Skill Setup
+## Multi-Host Skill Setup (Codex & Claude Code)
 
-Run `node .agent/tools/setup-codex-skills.mjs` after cloning this workspace. It links `.agents/skills/` to the canonical `.agent/skills/` tree for Codex discovery, preserving the `general/` and `roles/` hierarchy. A companion `.agents/workflows/` link preserves relative workflow references. Experimental `skills-lab/` skills stay opt-in.
+Run `node .agent/tools/setup-codex-skills.mjs --host all` (or `--host codex` / `--host claude`) after cloning this workspace. It links `.agents/` (Codex) and `.claude/` (Claude Code) to the canonical `.agent/skills/` and `.agent/workflows/` trees, preserving `general/` and `roles/` hierarchy and relative workflow references. Experimental `skills-lab/` skills stay opt-in.
 
-Verify with `node .agent/tools/setup-codex-skills.mjs --check --json`. Re-running setup preserves valid links and refuses to replace unrelated entries. If Codex does not show the skills after setup, restart it. Generated links are ignored by Git and must be set up on each machine.
+Verify with `node .agent/tools/setup-codex-skills.mjs --host all --check --json`. Re-running setup preserves valid links and refuses to replace unrelated entries. Restart your host CLI if skills do not appear immediately. Generated links are ignored by Git and must be set up on each machine.
 
 ## Workspace Layout
 
 ```text
 .
-├── .agent/                  # Preflight, Director Profile, skills (general + roles), workflows, Node.js tools & hooks
+├── .agent/                  # Preflight, Director Profile, skills (13 general + 10 roles), workflows, Node.js tools & hooks
 ├── documents/               # Studio architecture blueprints and engineering standards
-├── skills-lab/              # Isolated staging sandbox for experimental / project-specific skills
+├── skills-lab/              # Isolated staging sandbox for experimental skills
 ├── Projects/                # Standalone per-game Git repositories tracked as Git Submodules (.gitmodules)
 ├── .gitmodules              # Submodule registry mapping Projects/<slug> to each game's GitHub repository
 ├── AGENTS.md                # Universal agent entrypoint

@@ -1,46 +1,46 @@
 ---
 name: sync
-version: "1.0.0"
-released: "2026-11-21"
+version: "2.0.0"
+released: "2026-12-21"
 description: >
-  Enforces mandatory bi-directional synchronization across PROJECT.md, STYLE_ANCHOR.md,
-  department GDDs, registry.yaml, data tables, game code, MOC.md, and GitHub Issues/Projects.
-  Use whenever adding or changing gameplay rules, stats, flags, timing, schemas, or statuses.
-  Not for Git commit formatting (use git).
+  Enforces mandatory bi-directional synchronization across PROJECT.md, STYLE_ANCHOR.md
+  (including Golden Samples and lexical_guard), department GDDs, registry.yaml (including
+  budgets), data tables, game code, MOC.md, and GitHub Issues/Projects. Use whenever adding
+  or changing gameplay rules, stats, flags, timing, schemas, or statuses. Not for Git
+  commit formatting (use git).
 ---
 
 # Full-Chain Synchronization
 
-In game development, one desynchronized stat, flag, or frame timing breaks player experience across multiple departments. Full-chain sync is a **mandatory constitutional invariant** before any task is marked `Done`.
+One desynchronized stat, flag, budget, or frame timing breaks player experience across multiple departments. Full-chain sync is a **mandatory constitutional invariant** verified by `check-sync.mjs` and `producer-reducer.mjs` before any task closes.
 
 ## When to Use
 
-- Adding or editing entities, stats, formulas, story flags, asset/audio cues, or schemas.
+- Adding or editing entities, stats, formulas, `budgets:`, `lexical_guard:`, story flags, asset/audio cues, or schemas.
 - Tuning numbers directly in `data/` or code during playtesting (**Reverse Sync**).
 - Closing a task or updating milestone progress across `MOC.md` and GitHub Projects.
 - **Not for:** staging files or formatting commits (`git`).
 
 ## 5 Synchronization Axes
 
-1. **Vision & Style (`PROJECT.md` + `STYLE_ANCHOR.md`):** Verify new content matches core pillars, rigor level, and Golden Samples.
-2. **Canonical Registry (`departments/registry.yaml`):** Every entity, stat, formula, story flag, or timing cue referenced by **2+ departments** must have exactly one entry in `registry.yaml` (`id`, `owner`, `value_or_schema`, `data_path`, `consumers`). Never duplicate raw numbers across docs without citing the registry ID.
+1. **Vision, Style & Lexical Guard (`PROJECT.md` + `STYLE_ANCHOR.md`):** Verify new content matches core pillars, rigor level, Golden Samples, and `STYLE_ANCHOR.md` `lexical_guard:` rules.
+2. **Canonical Registry & Budgets (`departments/registry.yaml`):** Every entity, stat, formula, story flag, or timing cue referenced by **2+ departments** must have one entry in `registry.yaml` (`id`, `owner`, `value_or_schema`, `data_path`, `consumers`). Declare solo-dev resource/asset ceilings in `budgets:`.
 3. **Bi-Directional Ripple (`Design <-> Data <-> Code <-> Art/Audio`):**
-   - **Top-Down (Spec changed):** Inspect all `consumers` in `registry.yaml` (`data/`, code, animation/VFX/SFX timing, UI, tests). Update in-scope files; if another department is outside your write scope, mark `sync-required` in `MOC.md` and post a follow-up item on GitHub immediately.
-   - **Bottom-Up (Code/Data tuned in playtest):** Whenever numbers or mechanics change in `data/` or code during tuning, **reverse-sync** `registry.yaml` and flag/update the owning GDD/Balance spec in the same session.
-4. **Save & Schema Continuity:** Schema or state changes must align loader code, UI bindings, save-version migration, and tests together.
-5. **Operational State (`Git Branch == departments/MOC.md == GitHub Issue/Project`):** Keep system statuses (`idea -> draft -> locked -> in-progress -> playable -> polished`) consistent between `MOC.md` and the active GitHub Issue/Project card.
+   - **Top-Down (Spec changed):** Inspect all `consumers` in `registry.yaml` (`data/`, code, VFX/SFX timing, UI, tests). Update in-scope files; flag out-of-scope consumers `sync-required` in `MOC.md` and GitHub.
+   - **Bottom-Up (Code/Data tuned in playtest):** Reverse-sync `registry.yaml` and the owning GDD/Balance spec in the same session.
+4. **Save & Schema Continuity:** Schema/state changes align loader code, UI bindings, save-version migration, and tests together.
+5. **Operational State & 2-Ring Receipts:** Keep statuses consistent between `MOC.md` and GitHub Issues/Projects, and ensure `producer-reducer.mjs` (`context` SHA1 fingerprint) matches current `HEAD` before stopping (`sync-guard.mjs`).
 
 ## Verification
 
-Run the studio sync checker before closing work inside a game project:
-
 ```bash
 node <workspace>/.agent/tools/check-sync.mjs --project <project-root> --json
+node <workspace>/.agent/tools/producer-reducer.mjs --project <project-root> --json
 ```
 
-Fix every reported broken link, unregistered cross-department conflict, or missing header before reporting completion.
+Fix every broken link, unregistered cross-department conflict, `budgets:` violation (or document `budget_override_reason`), or `lexical_guard:` hit before reporting completion.
 
 ## Gotchas
 
-- **"Quick playtest tweak" left undocumented.** Code runs cooldown `1.2s` while the GDD still says `2.5s`, causing QA or Balance to overwrite the good feel later. Always reverse-sync.
-- **Storing task logs locally.** Keep bug reports, QA verdicts, and session handoff notes as comments on the active GitHub Issue/PR, not as stray local Markdown files.
+- **"Quick playtest tweak" left undocumented.** Always reverse-sync `data/` or code tuning into `registry.yaml` and the owning GDD.
+- **Stale `producer-reducer.mjs` receipt after late edits.** Re-run `producer-reducer.mjs` after any final edit to `departments/`, `registry.yaml`, or `data/` so `sync-guard.mjs` sees a fresh SHA1 match.

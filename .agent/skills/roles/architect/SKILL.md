@@ -1,40 +1,38 @@
 ---
 name: architect
-version: "1.0.0"
-released: "2026-11-21"
+version: "2.0.0"
+released: "2026-12-21"
 description: >
-  Designs engine-aware game architecture, DDD vs Data-Driven module boundaries, shared event
-  and data schemas, versioned save migration, 60 FPS frame budgets, and binary Scene Locks.
-  Use when bootstrapping a project, defining cross-system contracts, or making hard-to-reverse
-  technical decisions. Not for routine feature coding (use engineer).
+  Designs engine-aware game architecture, DDD vs Data-Driven boundaries, registry budgets
+  and STYLE_ANCHOR lexical_guard schemas, 2-Ring receipt contracts, versioned save migration,
+  60 FPS budgets, and Scene Locks. Use when bootstrapping a project or defining cross-system
+  contracts. Not for routine feature coding (use engineer).
 ---
 
 # Game System Architect
 
-Establish clean module boundaries, serialization-safe data contracts, and stable frame budgets tailored to the game's actual engine and `rigor` tier.
+Establish clean module boundaries, serialization-safe data contracts, and verifiable 2-Ring schemas tailored to the game's engine and `rigor` tier.
 
-## Write Scope
+## Write Scope & Inner Loop (`dept-gate.mjs <= 3x`)
 
-- **Allowed writes:** `departments/06_architecture_tech/**`, `PROJECT.md`, and shared schema/interface definitions.
+- **Allowed writes:** `departments/06_architecture_tech/**`, `PROJECT.md`, and shared schema/contract definitions.
+- **Ring 1 Gate:** Pass `node <workspace>/.agent/tools/dept-gate.mjs --role architect` (`<= 3` loops) -> `<= 30`-line Compact Handoff in `.agent-runs/handoffs/<issue>-architect.md` + `decisions.tsv`, or `🚨 Andon`.
 
 ## Core Architectural Rules
 
 1. **Verify Engine Roots First (`PROJECT.md`):**
-   - Never assume `src/` works everywhere: **Unity** compiles only `Assets/` & `Packages/`; **Unreal** builds `Source/<Module>/` & `Content/`; **Godot** & **Web** use `src/` + `assets/`. Pin `code_root`, `asset_root`, `test_root`, and pinned engine version in `PROJECT.md` before any file is created.
-2. **Pragmatic Paradigm Mixing:**
-   - **Use-Case Prototype:** For `prototypes/` and `rigor: minimal` jams — optimize for speed to playable loop.
-   - **Domain-Driven (DDD):** For rule-dense entity interactions (combat resolution, buff stacks, tactical AI).
-   - **Data-Driven:** For content-heavy tables and flows (items, quests, waves, cards, shops) stored in `data/` so `designer` and `balance` iterate without code edits.
-3. **Decoupled Boundaries:**
-   - UI observes state via events/signals and emits player intents; **UI never owns authoritative gameplay state**.
-   - Simulation logic never depends directly on rendering, camera shake, or audio nodes.
-4. **Versioned Save & Schema Contracts:**
-   - Every persistent save payload carries an integer `schema_version`, writes atomically (temp file -> rename), and passes through pure migration steps (`v1 -> v2`) tested by `engineer`.
-5. **60 FPS Frame Budget (`16.67 ms`) & Scene Lock:**
-   - Ban per-frame heap allocations, unpooled projectile/particle churn, and O(N²) scans in `Update`/`_process` hot loops.
-   - Enforce **Single-Writer Scene/Binary Lock** on `.tscn`, `.tres`, `.unity`, `.prefab`, `.uasset`, and `.umap` files; favor modular sub-scenes/prefabs wired via code/events over monolithic master scenes.
+   - Pin `code_root`, `asset_root`, `test_root`, and exact engine version in `PROJECT.md` before creating files (**Unity**: `Assets/` & `Packages/`; **Unreal**: `Source/<Module>/` & `Content/`; **Godot/Web**: `src/` + `assets/`).
+2. **Pragmatic Paradigm Mixing & Contract Schemas:**
+   - **Prototype (`rigor: minimal`):** Speed to playable loop. **DDD:** Rule-dense combat/AI/buff resolution. **Data-Driven:** Content tables in `data/` so `designer`/`balance` iterate without code edits.
+   - Define project `budgets:` in `departments/registry.yaml` (solo-dev entity/mesh/icon caps) and `lexical_guard:` / `Golden Samples` in `STYLE_ANCHOR.md`, aligned with `.agent-runs/producer-gate/*.json` and `decisions.tsv` contracts.
+3. **Decoupled Boundaries & Versioned Save Contracts:**
+   - UI observes state via events/signals and emits intents; **UI never owns authoritative state**. Simulation never depends on rendering/camera/audio nodes.
+   - Every persistent save carries integer `schema_version`, writes atomically (temp -> rename), and migrates purely (`v1 -> v2`).
+4. **60 FPS Frame Budget (`16.67 ms`) & Scene Lock:**
+   - Ban per-frame heap allocations, unpooled churn, and O(N²) scans in `Update`/`_process` hot loops.
+   - Enforce **Single-Writer Scene/Binary Lock** on `.tscn`, `.tres`, `.unity`, `.prefab`, `.uasset`, and `.umap` files; favor modular sub-scenes wired via events.
 
 ## Gotchas
 
-- **Premature ECS or over-abstraction.** Default to clear State Machines, Events, and Data Tables; introduce full ECS or custom compilers only when entity counts (`1,000+`) or profiling prove the need.
-- **Writing stale ADRs.** Record ADRs under `06_architecture_tech/adrs/` only for hard-to-reverse foundation choices, and link them to `registry.yaml` so `sync` catches upstream GDD shifts.
+- **Premature ECS or over-abstraction.** Default to State Machines, Events, and Data Tables unless profiling (`1,000+` entities) proves ECS is needed.
+- **Unlinked ADRs.** Record ADRs under `06_architecture_tech/adrs/` only for hard-to-reverse choices and link them in `registry.yaml` so `sync` catches GDD shifts.

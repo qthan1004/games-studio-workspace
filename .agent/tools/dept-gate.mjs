@@ -1,0 +1,369 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { parseArgs } from 'node:util';
+import {
+  getProjectSlug,
+  parseLexicalGuard,
+  parseRegistryEntities,
+  resolveWorkspace,
+  scanBannedTerms
+} from './lib/studio-gates.mjs';
+
+const VALID_ROLES = ['narrative', 'designer', 'balance', 'level', 'art-audio', 'architect', 'engineer', 'research'];
+
+const USAGE = `Usage: node dept-gate.mjs --role <role> --project <path> --handoff <path> [options]
+
+Options:
+  --role <role>        One of: ${VALID_ROLES.join('|')}
+  --project <path>     Path to the target game project root
+  --handoff <path>     Path to compact handoff Markdown (<= 30 non-empty lines)
+  --iteration <1..3>   Current inner-loop iteration (default: 1)
+  --sim-cmd "<cmd>"    Simulator command to run for balance role
+  --touched "<r1,r2>"  Comma-separated relative paths touched by the worker
+  --require-alpha      Require alpha channel on touched PNG/WebP for art-audio
+  --json               Output machine-readable JSON
+  --help, -h           Show this help message
+`;
+
+const { values } = parseArgs({
+  options: {
+    role: { type: 'string' },
+    project: { type: 'string' },
+    handoff: { type: 'string' },
+    iteration: { type: 'string', default: '1' },
+    'sim-cmd': { type: 'string', default: '' },
+    touched: { type: 'string', default: '' },
+    'require-alpha': { type: 'boolean', default: false },
+    json: { type: 'boolean', default: false },
+    help: { type: 'boolean', short: 'h', default: false }
+  },
+  allowPositionals: true
+});
+
+if (values.help) {
+  process.stdout.write(USAGE);
+  process.exit(0);
+}
+
+const role = String(values.role || '').toLowerCase();
+const iteration = Math.max(1, Number.parseInt(values.iteration || '1', 10) || 1);
+if (!VALID_ROLES.includes(role) || !values.project || !values.handoff) {
+  const msg = 'Missing or invalid required flags: --role, --project, --handoff.';
+  if (values.json) process.stdout.write(JSON.stringify({ ok: false, status: 'BLOCKED', errors: [msg] }, null, 2) + '\n');
+  else process.stderr.write(`ERROR: ${msg}\n`);
+  process.exit(2);
+}
+
+const projectRoot = path.resolve(values.project);
+const handoffPath = path.resolve(values.handoff);
+const touchedList = String(values.touched || '').split(',').map(s => s.trim()).filter(Boolean);
+const errors = [];
+const warnings = [];
+let forceNotAssessed = false;
+
+function readPngHeader(buf) {
+  if (buf.length < 26) return { valid: false, reason: 'file too small for PNG header' };
+  const sig = buf.subarray(0, 8);
+  if (!sig.equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+    return { valid: false, reason: 'invalid PNG signature' };
+  }
+  if (buf.subarray(12, 16).toString('ascii') !== 'IHDR') {
+    return { valid: false, reason: 'missing IHDR chunk' };
+  }
+  const width = buf.readUInt32BE(16);
+  const height = buf.readUInt32BE(20);
+  const colorType = buf.readUInt8(25);
+  return { valid: true, width, height, colorType, hasAlpha: colorType === 4 || colorType === 6 };
+}
+
+function readWebpHeader(buf) {
+  if (buf.length < 21) return { valid: false, reason: 'file too small for WebP header' };
+  if (buf.subarray(0, 4).toString('ascii') !== 'RIFF' || buf.subarray(8, 12).toString('ascii') !== 'WEBP') {
+    return { valid: false, reason: 'invalid RIFF/WEBP signature' };
+  }
+  const chunk = buf.subarray(12, 16).toString('ascii');
+  if (chunk === 'VP8X') {
+    const flags = buf.readUInt8(20);
+    return { valid: true, chunk, hasAlpha: (flags & 0x10) !== 0 };
+  }
+  return { valid: true, chunk, hasAlpha: chunk === 'VP8L' };
+}
+
+function walkFiles(dir, acc = []) {
+  if (!fs.existsSync(dir)) return acc;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) walkFiles(full, acc);
+    else if (entry.isFile()) acc.push(full);
+  }
+  return acc;
+}
+
+if (!fs.existsSync(handoffPath)) {
+  errors.push(`Handoff file not found: ${handoffPath}`);
+}
+
+const handoffText = fs.existsSync(handoffPath) ? fs.readFileSync(handoffPath, 'utf8') : '';
+const nonEmptyLines = handoffText.split(/\r?\n/).filter(l => l.trim().length > 0);
+if (handoffText && nonEmptyLines.length > 30) {
+  errors.push(`Compact handoff exceeds 30 non-empty lines (${nonEmptyLines.length} lines).`);
+}
+
+// Validate required handoff sections and markers.
+const statusMatch = handoffText.match(/(?:^|\n)\s*(?:#{1,3}\s*)?\*{0,2}Status\*{0,2}\s*[:\n]\s*\*{0,2}(VERIFIED|BLOCKED|NOT_ASSESSED)\b/i);
+const declaredStatus = statusMatch ? statusMatch[1].toUpperCase() : null;
+if (!declaredStatus) {
+  errors.push('Handoff missing Status (VERIFIED | BLOCKED | NOT_ASSESSED).');
+} else if (declaredStatus !== 'VERIFIED') {
+  errors.push(`Handoff declared Status: ${declaredStatus}.`);
+}
+
+const hasEvidenceHeader = /(?:^|\n)\s*(?:#{1,3}\s*)?\*{0,2}Evidence\*{0,2}\b/i.test(handoffText);
+const evidenceTags = [...handoffText.matchAll(/\b(confirmed|assumed|unknown)\b/gi)].map(m => m[1].toLowerCase());
+const hasPointers = /(?:[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_./-]+(?:#L\d+)?|`[^`]+\.[a-z0-9]+`)/i.test(handoffText);
+if (!hasEvidenceHeader || evidenceTags.length === 0) {
+  errors.push('Handoff missing Evidence section or confirmed|assumed|unknown tags.');
+} else if (evidenceTags.includes('confirmed') && !hasPointers) {
+  errors.push('Evidence tagged confirmed requires file/line pointers.');
+}
+
+const measMatch = handoffText.match(/(?:^|\n)\s*(?:#{1,3}\s*)?\*{0,2}Measurements\*{0,2}\s*:?\s*([\s\S]*?)(?=\n\s*(?:#{1,3}\s*)?\*{0,2}(?:Notes|Risks|Evidence|Status)\b|$)/i);
+if (!measMatch) {
+  errors.push('Handoff missing Measurements section.');
+} else {
+  const measBody = measMatch[1].trim();
+  const hasNone = /\(none\)/i.test(measBody);
+  const deltaLines = measBody.split(/\r?\n/).filter(l => /->/.test(l));
+  if (!hasNone && deltaLines.length === 0) {
+    errors.push('Measurements must contain (none) or metric: before -> after lines.');
+  }
+  for (const line of deltaLines) {
+    const numDelta = line.match(/(-?\d+(?:\.\d+)?)\s*->\s*(-?\d+(?:\.\d+)?)/);
+    if (numDelta && /%/.test(line) && Number(numDelta[1]) === 0) {
+      forceNotAssessed = true;
+      errors.push(`NOT_ASSESSED: percentage delta has before == 0 in '${line.trim()}'.`);
+    }
+    for (const ref of line.matchAll(/\b((?:src|data|departments|tools|assets|public|Content)\/[a-zA-Z0-9_./-]+)/g)) {
+      const target = ref[1].split('#')[0];
+      if (!fs.existsSync(path.join(projectRoot, target))) {
+        forceNotAssessed = true;
+        errors.push(`NOT_ASSESSED: measurement target path missing '${target}'.`);
+      }
+    }
+  }
+}
+
+if (!/(?:^|\n)\s*(?:#{1,3}\s*)?\*{0,2}(?:Notes\s*\/\s*Risks|Notes|Risks)\*{0,2}\b/i.test(handoffText)) {
+  errors.push('Handoff missing Notes / Risks section.');
+}
+
+// Role-specific deterministic checks.
+const stylePath = path.join(projectRoot, 'STYLE_ANCHOR.md');
+const bannedTerms = fs.existsSync(stylePath) ? parseLexicalGuard(fs.readFileSync(stylePath, 'utf8')) : [];
+const regPath = path.join(projectRoot, 'departments', 'registry.yaml');
+const regText = fs.existsSync(regPath) ? fs.readFileSync(regPath, 'utf8') : '';
+
+if (role === 'research') {
+  const sources = new Set();
+  for (const m of handoffText.matchAll(/https?:\/\/[^\s)>]+/g)) sources.add(m[0]);
+  for (const m of handoffText.matchAll(/\b(?:source|benchmark|ref)\s*:\s*([^\n;]+)/gi)) sources.add(m[1].trim());
+  for (const m of handoffText.matchAll(/^\s*[-*]\s+\[(?:confirmed|assumed|unknown)\]\s+([^\n]+)/gmi)) sources.add(m[1].trim());
+  if (sources.size < 2) {
+    errors.push(`Research role requires >= 2 distinct sources/benchmarks (found ${sources.size}).`);
+  }
+}
+
+if (role === 'narrative' || role === 'designer') {
+  const mdTargets = touchedList.filter(r => r.endsWith('.md'));
+  for (const rel of mdTargets) {
+    const full = path.join(projectRoot, rel);
+    if (!fs.existsSync(full)) {
+      errors.push(`Touched file missing: ${rel}`);
+      continue;
+    }
+    const text = fs.readFileSync(full, 'utf8');
+    const hits = scanBannedTerms(text, bannedTerms);
+    if (hits.length > 0) {
+      errors.push(`${rel}: contains STYLE_ANCHOR banned_terms: ${hits.join(', ')}`);
+    }
+  }
+  if (role === 'designer') {
+    const combined = [handoffText, ...mdTargets.map(r => fs.existsSync(path.join(projectRoot, r)) ? fs.readFileSync(path.join(projectRoot, r), 'utf8') : '')].join('\n');
+    if (!/(trade-?off|cost|chi ph[ií]|[đd][aá]nh [đd][oổ]i)/i.test(combined)) {
+      errors.push('Designer role requires explicit trade-off or cost analysis.');
+    }
+    const slopTerms = ['standard health bar', 'grid-based inventory with rarity colors'];
+    const slopHits = scanBannedTerms(combined, slopTerms);
+    if (slopHits.length > 0) {
+      warnings.push(`Designer generic UI slop detected: ${slopHits.join(', ')}`);
+    }
+  }
+}
+
+if (role === 'balance') {
+  if (values['sim-cmd']) {
+    const res = spawnSync(values['sim-cmd'], { cwd: projectRoot, shell: true, encoding: 'utf8' });
+    if (res.error || res.status !== 0) {
+      errors.push(`Balance simulator command failed (exit ${res.status ?? 'ERR'}): ${values['sim-cmd']}`);
+    }
+  } else {
+    const simRefs = [...handoffText.matchAll(/\b(tools\/simulators\/[a-zA-Z0-9_.-]+\.mjs)\b/g)].map(m => m[1]);
+    if (simRefs.length === 0) {
+      errors.push('Balance role requires --sim-cmd or a referenced tools/simulators/*.mjs script.');
+    }
+    for (const sim of simRefs) {
+      if (!fs.existsSync(path.join(projectRoot, sim))) {
+        errors.push(`Referenced simulator missing: ${sim}`);
+      }
+    }
+  }
+}
+
+if (role === 'level') {
+  const knownIds = new Set(parseRegistryEntities(regText).map(e => e.id));
+  const idRefs = new Set();
+  for (const m of handoffText.matchAll(/\b(?:registry_ids?|entity_ids?)\s*:\s*([^\n]+)/gi)) {
+    for (const part of m[1].split(',')) {
+      const id = part.trim().replace(/^[`"'[]|[`"'\]]$/g, '');
+      if (id) idRefs.add(id);
+    }
+  }
+  for (const id of idRefs) {
+    if (!knownIds.has(id)) {
+      errors.push(`Level handoff references unknown registry.yaml entity ID '${id}'.`);
+    }
+  }
+  for (const rel of touchedList.filter(r => /^data\/levels\/.+\.json$/i.test(r))) {
+    const full = path.join(projectRoot, rel);
+    if (!fs.existsSync(full)) {
+      errors.push(`Touched level JSON missing: ${rel}`);
+      continue;
+    }
+    try {
+      JSON.parse(fs.readFileSync(full, 'utf8'));
+    } catch (err) {
+      errors.push(`Invalid JSON in ${rel}: ${err.message}`);
+    }
+  }
+}
+
+if (role === 'art-audio') {
+  const leakExts = new Set(['.psd', '.blend', '.kra', '.xcf', '.ai']);
+  for (const dirName of ['assets', 'public/assets', 'Content']) {
+    const dirPath = path.join(projectRoot, dirName);
+    for (const file of walkFiles(dirPath)) {
+      const ext = path.extname(file).toLowerCase();
+      if (leakExts.has(ext)) {
+        errors.push(`Leaked working source file in runtime dir: ${path.relative(projectRoot, file).replace(/\\/g, '/')}`);
+      }
+    }
+  }
+  for (const rel of touchedList.filter(r => /\.(png|webp)$/i.test(r))) {
+    const full = path.join(projectRoot, rel);
+    if (!fs.existsSync(full)) {
+      errors.push(`Touched raster asset missing: ${rel}`);
+      continue;
+    }
+    const buf = fs.readFileSync(full);
+    const info = rel.toLowerCase().endsWith('.png') ? readPngHeader(buf) : readWebpHeader(buf);
+    if (!info.valid) {
+      errors.push(`Invalid raster header in ${rel}: ${info.reason}`);
+    } else if (values['require-alpha'] && !info.hasAlpha) {
+      errors.push(`Missing required alpha channel in ${rel}`);
+    }
+  }
+}
+
+if (role === 'architect') {
+  const checkSyncPath = path.join(import.meta.dirname, 'check-sync.mjs');
+  const res = spawnSync(process.execPath, [checkSyncPath, '--project', projectRoot, '--json'], { encoding: 'utf8' });
+  if (res.error || res.status !== 0) {
+    let detail = res.stderr || res.stdout || 'check-sync failed';
+    try {
+      const parsed = JSON.parse(res.stdout);
+      if (Array.isArray(parsed.errors) && parsed.errors.length) detail = parsed.errors.join('; ');
+    } catch { /* ignore non-JSON fallback */ }
+    errors.push(`Architect sync check failed: ${detail}`);
+  }
+}
+
+if (role === 'engineer') {
+  const codeExts = new Set(['.js', '.mjs', '.ts', '.cs', '.gd', '.cpp', '.c', '.py']);
+  const hotLoopRe = /\b(?:Update|FixedUpdate|_process|_physics_process|requestAnimationFrame)\s*\(/;
+  for (const rel of touchedList.filter(r => codeExts.has(path.extname(r).toLowerCase()))) {
+    const full = path.join(projectRoot, rel);
+    if (!fs.existsSync(full)) {
+      errors.push(`Touched code file missing: ${rel}`);
+      continue;
+    }
+    const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/);
+    let consecutiveComments = 0;
+    let inHotLoop = false;
+    let braceDepth = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const trimmed = lines[i].trim();
+      if (/^(\/\/|#|\*)/.test(trimmed) && !/^#!/.test(trimmed)) {
+        consecutiveComments++;
+        if (consecutiveComments === 3) {
+          errors.push(`${rel}#L${i + 1}: >2 consecutive story comment lines violate code hygiene.`);
+        }
+      } else {
+        consecutiveComments = 0;
+      }
+      if (hotLoopRe.test(lines[i])) {
+        inHotLoop = true;
+        braceDepth = 0;
+      }
+      if (inHotLoop) {
+        braceDepth += (lines[i].match(/\{/g) || []).length - (lines[i].match(/\}/g) || []).length;
+        if (/\bnew\s+[A-Za-z0-9_]+/.test(lines[i])) {
+          warnings.push(`${rel}#L${i + 1}: allocation ('new ') inside hot-loop.`);
+        }
+        if (braceDepth <= 0 && lines[i].includes('}')) inHotLoop = false;
+      }
+    }
+  }
+}
+
+const ok = errors.length === 0;
+const finalStatus = ok ? 'VERIFIED' : (forceNotAssessed || declaredStatus === 'NOT_ASSESSED' ? 'NOT_ASSESSED' : 'BLOCKED');
+const andonRecommended = !ok && iteration >= 3;
+
+// Append single audit row to workspace decisions.tsv.
+const workspace = resolveWorkspace();
+const runsDir = path.join(workspace, '.agent-runs');
+fs.mkdirSync(runsDir, { recursive: true });
+const tsvPath = path.join(runsDir, 'decisions.tsv');
+if (!fs.existsSync(tsvPath)) {
+  fs.writeFileSync(tsvPath, 'ts\tproject\trole\titeration\tstatus\tevidence\tsummary\n', 'utf8');
+}
+const cleanCell = s => String(s || '').replace(/[\t\r\n]+/g, ' ').slice(0, 200);
+const slug = fs.existsSync(projectRoot) ? getProjectSlug(projectRoot) : path.basename(projectRoot);
+const summary = ok ? 'gate passed' : errors[0];
+const row = [new Date().toISOString(), slug, role, iteration, finalStatus, evidenceTags[0] || 'unknown', summary].map(cleanCell).join('\t') + '\n';
+fs.appendFileSync(tsvPath, row, 'utf8');
+
+const result = {
+  tool: 'dept-gate',
+  ok,
+  role,
+  project: projectRoot,
+  projectSlug: slug,
+  iteration,
+  status: finalStatus,
+  andonRecommended,
+  errors,
+  warnings
+};
+
+if (values.json) {
+  process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+} else {
+  for (const e of errors) process.stdout.write(`ERROR: ${e}\n`);
+  for (const w of warnings) process.stdout.write(`WARN: ${w}\n`);
+  if (andonRecommended) process.stdout.write('ANDON: iteration >= 3 failed; escalate blocker to Producer.\n');
+  process.stdout.write(`dept-gate [${role}] iter ${iteration}: ${finalStatus} (${errors.length} error(s), ${warnings.length} warning(s))\n`);
+}
+process.exit(ok ? 0 : 1);

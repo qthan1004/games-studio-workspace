@@ -1,49 +1,48 @@
 ---
 name: model-routing
-version: "1.0.0"
-released: "2026-12-10"
-description: Select and record a subagent model and reasoning effort for each scored Studio work slice.
+version: "2.0.0"
+released: "2026-12-21"
+description: Route Studio tasks across Tier 0-3 (Local Ollama, Claude, Gemini, GPT/Codex) by C/I/F/V Point score and enforce compact <= 30-line scout exchanges.
 ---
 
-# Point-Based Subagent Model Routing
+# Point-Based Multi-Host Model Routing (`Tier 0–3`)
 
-The Director authorizes the producer to select the subagent model and reasoning effort autonomously where the host and active instructions allow overrides. These are tunable Codex defaults. Use the current host's spawn catalog for supported model IDs and reasoning efforts.
+The Director authorizes `producer` to select subagent models and reasoning effort autonomously where the host allows overrides. Use the active host's spawn catalog for exact supported model IDs.
 
-## Score each slice
+## Score Each Slice (`Point = max(C, I, F, V)`)
 
-Before dispatch, score each bounded work slice from 1 to 4 on C (design or technical reasoning), I (scope and cross-department contracts), F (state, frame loops, and asynchrony), and V (verification and playtest difficulty). Record brief evidence for each dimension and use `Point = max(C, I, F, V)`. The [Studio architecture blueprint §4.1](../../documents/game-studio-architecture-blueprint.md#41-bảng-tiêu-chí-đánh-point-c--i--f--v-cho-game-studio) defines the levels.
+Score each bounded slice from `1` to `4` on **C** (design/technical reasoning), **I** (scope & cross-department contracts), **F** (state, frame loops, asynchrony), and **V** (verification & playtest difficulty). Mark unassessed dimensions `unknown` and send a `Tier 1` read-only `research` scout first.
 
-Mark unassessed dimensions `unknown`. Send a read-only `research` scout with provisional Point 2 routing, then score the implementation slice from the evidence. Resolve material unknowns before dispatching implementation.
+Use **Point 5** only when all three hold: `C == 4` and another dimension `== 4`, an indivisible invariant conflict remains after splitting independent work, and a counterexample/log/math proof demonstrates it. Dispatch a `Tier 3` `architect` or `balance` solver first, then split into Point `2–3` slices.
 
-Use Point 5 only when all three conditions hold. C is 4 and at least one other dimension is 4. After removing independent work, an indivisible conflict between invariants remains. A counterexample, reproducible failure log, or mathematical conflict demonstrates it. Dispatch an `architect` or `balance` solver first, then split the resolved implementation into Point 2–3 slices.
+## 4-Tier Host-Agnostic Routing Matrix
 
-| Point | Codex model | Reasoning effort |
-|---:|---|---|
-| 1 | Current main session | Current setting. Handle directly without spawning or switching models. |
-| 2 | `gpt-6.1-terra` | `medium` |
-| 3 | `gpt-6.2-sol` | `high` |
-| 4 | `gpt-6.2-sol` | `xhigh` |
-| 5 | `gpt-6.2-astra` | `xhigh` |
+| Tier / Point | Role & Workload | Claude | Gemini | GPT / Codex | Local / Deterministic | Mandatory Output Standard |
+|---:|---|---|---|---|---|---|
+| **Tier 0** (`0` cloud) | Indexing, math audit, log cut, sync & gates | — | — | — | `local-scout.mjs` (`FTS5` + `Ollama 4B/8B`), `log-digest.mjs`, `dept-gate.mjs`, `producer-reducer.mjs` | JSON receipt + `path#Lstart-Lend` |
+| **Tier 1** (`Scout`) | Context search, cross-reading, compact triage | `haiku` | `flash_lite` / `flash` | `terra` (`low`–`medium`) | `Ollama 4B/8B` *(when offline)* | **Never dump full files**; return `path#Lstart-Lend` + `<= 30`-line digest |
+| **Tier 2** (`Point 2–4` Exec) | Department specs, code, art/level Inner Loop | `sonnet` | `flash` / `pro` | `terra` (`medium`) / `sol` (`high`–`xhigh`) | — | Compact Handoff (`<= 30` lines) + reproducible `## Measurements` |
+| **Tier 3** (`Point >= 3` Critique / `Point 5`) | `producer` Showrunner, `Devil's Advocate` (`Point >= 3`), `Point 5` Solver, high-risk `qa` | `opus` | `pro` (`high`) | `sol` (`xhigh`) / `astra` (`xhigh`) | — | Executive Digest `<= 45` lines (`🟢/🟡/🔴`) or verdict table |
 
-Reserve Astra for Point 5 across dispatch, QA, fallback, and escalation. Use supported Sol or Terra settings below Point 5.
+Reserve top-tier (`Tier 3` / `astra` / `opus` / `pro high`) for `producer`, `Devil's Advocate` (`Point >= 3`), `Point 5` solvers, and high-risk `qa`.
 
-## Dispatch and verify
+## Dispatch & Verification Rules
 
-- Build a self-contained [ROLE packet](parallel-dispatch.md#2-build-role-tagged-context-packets) with the task, referenced code and docs, available evidence, permitted writes, and completion checks. Research and QA have read-only local scope.
-- In Codex, set `fork_turns: "none"` with explicit `model` and `reasoning_effort` in `collaboration.spawn_agent`. Inherit full history (`fork_turns: "all"`) only when the known parent settings meet the slice's model and effort requirements. Omit both overrides and record the inherited settings.
-- Route QA from the risk of the slices it covers. Within the Point's model limit, its model tier and reasoning effort must each meet or exceed the highest worker setting it covers. Preserve independent QA and the fresh independent session required for each adversarial review round.
-- If a preferred setting is unavailable or rejected, report the failure and select an available tier the host declares comparable or newer, with sufficient reasoning effort. If the catalog offers no qualifying option, record the constraint and keep the required review and high-risk gates pending wherever you cannot meet them.
-- If a worker reproduces a substantive unresolved complexity issue, record the evidence, reassess the score, and allow at most one model escalation for that slice before replanning or reporting the blocker. Apply the three Point 5 conditions before changing the score to 5.
-- Record the requested settings, tool acceptance or rejection, any fallback, and the actual settings when the host exposes them. Tool acceptance verifies the request, while the backend model remains unverified unless the host confirms it.
+- **Compact `Tier 1` Scout Exchanges:** Scouts must run `local-scout.mjs` first, inspect only targeted slices, and return `<= 30` lines with `confirmed / assumed / unknown` evidence and `path#Lstart-Lend` coordinates.
+- **QA & Devil's Advocate Floor:** `qa` and `Devil's Advocate` (`Point >= 3`) must run at a tier and effort `>=` the highest worker they review, in a fresh independent session.
+- **Fallback & Telemetry:** If a preferred model/effort is unavailable, select the closest comparable host tier, record the fallback in the `ROLE:` packet (`MODEL:` / `REASONING:`), and never claim backend verification unless the host confirms it.
 
-Example `collaboration.spawn_agent` arguments for a Point 2 research scout
+Example `ROLE:` scout dispatch (`Tier 1`, `fork_turns: "none"`):
 
-```json
-{
-  "task_name": "research_save_contract",
-  "fork_turns": "none",
-  "model": "gpt-6.1-terra",
-  "reasoning_effort": "medium",
-  "message": "ROLE: research\nTASK: Identify what the save preview reads and which compatibility checks it needs.\nROOTS: D:/Games studio and its Projects/example-game repo\nSKILLS TO READ: .agent/skills/roles/research/SKILL.md in the Studio workspace\nCONTEXT FILES: PROJECT.md, departments/registry.yaml, src/save/preview.ts in the game repo\nC: unknown\nI: unknown\nF: unknown\nV: unknown\nPOINT: 2 (provisional scout)\nMODEL: gpt-6.1-terra\nREASONING: medium\nRATIONALE: Save preview callers and schema dependencies need confirmation.\nALLOWED WRITE PATHS: none (read-only)\nVERIFY: Trace callers and check the schema used by each.\nSTOP WHEN: Return file references, findings, and evidence for each implementation score."
-}
+```text
+ROLE: research
+TASK: Trace save preview readers and schema version checks.
+ROOTS: <workspace_root> and Projects/<game>
+SKILLS TO READ: .agent/skills/roles/research/SKILL.md, .agent/skills/general/context-scout/SKILL.md
+CONTEXT FILES: PROJECT.md, departments/registry.yaml, <code_root>/save/preview.<ext>
+C: unknown | I: unknown | F: unknown | V: unknown | POINT: 2 (provisional Tier 1 scout)
+MODEL: <host Tier 1: haiku | flash | terra> | REASONING: medium
+ALLOWED WRITE PATHS: none (read-only)
+VERIFY: Run local-scout.mjs --intent contract and trace callers.
+STOP WHEN: Return <= 30-line digest with path#Lstart-Lend coordinates and C/I/F/V evidence.
 ```

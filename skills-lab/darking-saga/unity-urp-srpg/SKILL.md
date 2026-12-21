@@ -5,7 +5,7 @@ released: "2026-11-24"
 description: >
   Integrates Unity 6 URP tactical presentation for Project 1001: enforces Covenant.Core
   (noEngineReferences) vs. Covenant.UnityView assembly isolation, Single-Writer Scene Lock,
-  60 FPS (16.67 ms) 48-unit UniVRM SRP Batcher rendering, 0-GC stackalloc AP Action Order Bar,
+  60 FPS (16.67 ms) 48-unit SRP Batcher rendering (3D FBX/GLB or 2.5D Spine), 0-GC AV Action Order Bar,
   and unscaled Hard Mode Shot-Clock (30-60s). Use when building Unity 6 scenes, presenters,
   shaders, audio buses, or timeline UI. Not for Blender mesh retopology (use blender-3d-modeler)
   or tuning combat balance tables (use srpg-ap-utility-ai).
@@ -25,19 +25,19 @@ description: >
     2. `ImmutableBattleHeader`: Read-only cold battle context (`0` snapshot bits) storing `FrameCon (4..14)`, `EffCon = FrameCon + floor(BaseSTR / 8)`, `BaseWeightsQ8[10]`, and `[STORY_SPARE_FLOOR: 1 HP]`.
     3. **`820-Byte` Full Battle Snapshot (`Pack = 1`, natural alignment):** `48 × 14B UnitHotState` (`672B`: `BiasedAP = Clamp(RawAP, -50, +205) + 50`, `2-bit RetaliationTokens [0..3]` locked to `0%` when `BiasedAP < 50`, `LockedGrayHP`) + **`148B BattlefieldGlobalHeader`** (`RngState`, `CurrentTurnIndex`, `TurnAccumulatorTicks`, weather timers, reinforcement masks, `DynamicGridMutations[32]`). Keeps a `32`-step `Turn-Rewind` ring buffer at `25.6 KB` inside L1 cache.
 - **`Assets/_Game/Scripts/UnityView/Covenant.UnityView.asmdef` (Presentation Shell):**
-  - Integrates `Unity 6 URP`, `UniVRM v0.128.0+`, `Cinemachine`, `InputSystem`, and `TextMeshPro SDF` (zero baked UI text).
+  - Integrates `Unity 6 URP`, `glTFast` (or `Spine-Unity` for `2.5D` character track), `Cinemachine`, `InputSystem`, and `TextMeshPro SDF` (zero baked UI text).
   - **Unidirectional Flow:** Emits immutable `BattleCommandIntent` (guarded by `ExpectedTurnSequenceId: uint`) into `Core`; observes `ReadOnlySpan<BattleDomainEvent>` and read-only snapshots. View feedback never mutates simulation state.
 - **Single-Writer Scene Lock & Git LFS:**
   - Enforce **Single-Writer Scene Lock** on `.unity`, `.prefab`, and `.asset` files (`Force Text` + `Visible Meta Files`). Keep only 3 thin bootstrapper scenes (`Boot.unity`, `CampPrep.unity`, `BattlefieldHost.unity`) composed dynamically over `1 Tile = 2.0m × 2.0m` modular kits.
-  - Require `.gitattributes` **Git LFS** tracking on `*.vrm, *.vroid, *.vroidcustomitem, *.fbx, *.blend` (plus `*.glb, *.png, *.psd, *.tga, *.exr, *.hdr, *.wav, *.ogg`) and pass `qa_unity_export.py` sidecar (`MODEL.glb.json` w/ `fix.run`) + `asset-manifest.json` checks before import.
+  - Require `.gitattributes` **Git LFS** tracking on `*.fbx, *.blend, *.glb, *.png, *.psd, *.tga, *.exr, *.hdr, *.wav, *.ogg` (and `*.skel.bytes` / `*.atlas.txt` if using `2.5D Spine`) and pass `qa_unity_export.py` sidecar (`MODEL.glb.json` w/ `fix.run`) + `asset-manifest.json` checks before import.
 
 ## 2. `60 FPS (16.67 ms)` Budget for `48 Active Units` & Special VFX
 
 | Runtime Subsystem (`16 Player + 32 Enemy/Ally = 48 Units`) | Frame Ceiling | Mandatory Engineering Guardrail |
 |---|---:|---|
 | **`Covenant.Core` + `Utility AI`** | `<= 0.50 ms` (`<= 0.85 ms` AI turn) | Flat `14B` structs, `stackalloc` previews, `0 B GC`, zero `LINQ`/boxing/`O(N^2)` frame scans. |
-| **`URP Render & SRP Batcher`** | `<= 6.50 ms` (`< 150` SetPass) | **`1 SMR + 1 Texture Atlas`** (`2K` BC7 Hero/Boss, `1K` Creep) + `1` shared-variant `MToon` material under `1` `48°` Directional Key Light (`Face_Protected` sphere normals; weapon on `J_Bip_R_Hand` at `Grip Pivot 0,0,0`). |
-| **`Animator` (`11 Master Rigs`) & `SpringBone`** | `<= 2.50 ms` | **Disable `100%` of `VRMSpringBone` at wide `38°` (`FOV 24°`) tactical zoom**; enable **only on `1–2` pawns** during close zoom / `Cut-in <= 1.5s` (`FOV 32°`) or `Camp Inspect`. |
+| **`URP Render & SRP Batcher`** | `<= 6.50 ms` (`< 150` SetPass) | **`1 SMR + 1 Texture Atlas`** (`2K` BC7 Hero/Boss, `1K` Creep) + `1` shared-variant `MToon` material under `1` `48°` Directional Key Light (`Face_Protected` sphere normals; weapon on `Hand_R` socket at `Grip Pivot 0,0,0`). |
+| **`Animator` (`11 Master Rigs`) & `Cloth/Bone`** | `<= 2.50 ms` | **Disable `100%` of dynamic hair/cape physics at wide `38°` (`FOV 24°`) tactical zoom**; enable **only on `1–2` pawns** during close zoom / `Cut-in <= 1.5s` (`FOV 32°`) or `Camp Inspect`. |
 | **UI, 5-Layer Stencil Decals & Pooled VFX** | `<= 3.00 ms` | Event-driven UI; pooled combat text, decals (`Gold Sanctuary` > `Crimson [FF: ON]` > `Amber/Azure Spawn` > `Azure Safe`), and `Reinhart` `Astra` VFX. |
 | **`4-Bus CC0 Audio` & OS Headroom** | `>= 3.32 ms` | Voice stealing (`<= 3` hits / `60 ms`), `3–4` round-robin clips (`±6%..±9%` pitch), sidechain ducking. |
 
@@ -64,6 +64,6 @@ description: >
 ## Gotchas
 
 - **Mutating `Time.timeScale` without an unscaled restore timer:** Stacking hit-stops additively or counting down with `Time.deltaTime` freezes combat during multi-hit chains (`5x Astra` / `Union Attack`). Always track hit-stop with `Time.unscaledDeltaTime` (`max` rule) and restore `Time.timeScale = 1.0f` in `OnDisable / finally`.
-- **Leaving `VRMSpringBone` active on `48` units:** Running spring physics across `48` pawns wastes `4–5 ms` CPU at `38°` tactical pitch. Keep `100%` of `SpringBone` components disabled except on `1–2` zoomed/Cut-in subjects, and reject multi-SMR/multi-material VRM imports that break `SRP Batcher`.
+- **Leaving dynamic hair/cloth physics active on `48` units:** Running secondary physics across `48` pawns wastes `4–5 ms` CPU at `38°` tactical pitch. Keep `100%` of cloth/hair simulation disabled except on `1–2` zoomed/Cut-in subjects, and reject multi-SMR/multi-material imports that break `SRP Batcher`.
 - **Pausing the `Hard` clock during `Inspect` or rolling back past revealed `Fog` tiles:** Halting the shot-clock on `InspectPopover` or leaving the board visible on `ESC` enables infinite planning, while rewinding past `Fog` reveals or traps leaks hidden state. Always keep `Inspect` ticking and clamp rollbacks to `TurnStartOrLockedCheckpoint`.
 - **Heap-allocating `List<>` on every hover preview:** Allocating managed lists, `LINQ` iterators, or closures during cursor path sweeps causes GC stutters. Project `AP Action Bar` nodes strictly into preallocated `Span<T>` buffers over `stackalloc UnitHotState[48]` (`0 B GC`).

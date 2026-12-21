@@ -40,7 +40,7 @@ function readHeaderStatus(filePath) {
 function detectActiveRole(payload) {
   const envRole = (process.env.STUDIO_ROLE || '').trim().toLowerCase();
   if (envRole && ROLE_RULES[envRole]) return envRole;
-  const promptText = String(payload?.lastUserInput || '');
+  const promptText = String(payload?.lastUserInput || payload?.prompt || '');
   const tagMatch = promptText.match(/^\s*ROLE\s*:\s*([a-z-]+)\b/im);
   if (tagMatch) {
     const tagged = tagMatch[1].toLowerCase();
@@ -59,7 +59,7 @@ process.stdin.on('end', () => {
   try {
     const payload = raw.trim() ? JSON.parse(raw) : {};
     const args = payload?.toolCall?.args || payload?.tool_input || {};
-    const targetRaw = args.Path || args.TargetFile || args.file_path || args.path || '';
+    const targetRaw = args.Path || args.TargetFile || args.file_path || args.target_file || args.path || '';
     if (!targetRaw || typeof targetRaw !== 'string') return respond({ decision: 'allow' });
 
     const baseDir = payload?.cwd || process.cwd();

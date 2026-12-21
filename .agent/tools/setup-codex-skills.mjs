@@ -7,19 +7,41 @@ import { spawnSync } from 'node:child_process';
 
 const { values } = parseArgs({ options: {
   check: { type: 'boolean', default: false },
+  host: { type: 'string', default: 'codex' },
   json: { type: 'boolean', default: false },
   help: { type: 'boolean', short: 'h', default: false }
 } });
 if (values.help) {
-  process.stdout.write('Usage: node .agent/tools/setup-codex-skills.mjs [--check] [--json] [--help]\n\nLink canonical Studio skills into workspace .agents/skills for Codex discovery.\n--check verifies without writing. Existing unrelated entries are never replaced.\n');
+  process.stdout.write('Usage: node .agent/tools/setup-codex-skills.mjs [--host <codex|claude|all>] [--check] [--json] [--help]\n\nLink canonical Studio skills into workspace .agents/skills (Codex) and/or .claude/skills (Claude).\n--check verifies without writing. Existing unrelated entries are never replaced.\n');
   process.exit(0);
+}
+
+const host = String(values.host || 'codex').toLowerCase();
+if (!['codex', 'claude', 'all'].includes(host)) {
+  process.stderr.write(`ERROR: Invalid --host '${values.host}'. Expected codex, claude, or all.\n`);
+  process.exit(2);
 }
 
 const workspace = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const sourceRoot = path.join(workspace, '.agent', 'skills');
-const discoveryRoot = path.join(workspace, '.agents');
-const destinationRoot = path.join(discoveryRoot, 'skills');
-const links = ['skills', 'workflows'].map(name => ({ name, source: path.join(workspace, '.agent', name), destination: path.join(discoveryRoot, name) }));
+const hostConfigs = [];
+if (host === 'codex' || host === 'all') {
+  const codexRoot = path.join(workspace, '.agents');
+  hostConfigs.push({
+    host: 'codex',
+    root: codexRoot,
+    links: ['skills', 'workflows'].map(name => ({ name: `.agents/${name}`, source: path.join(workspace, '.agent', name), destination: path.join(codexRoot, name) }))
+  });
+}
+if (host === 'claude' || host === 'all') {
+  const claudeRoot = path.join(workspace, '.claude');
+  hostConfigs.push({
+    host: 'claude',
+    root: claudeRoot,
+    links: [{ name: '.claude/skills', source: sourceRoot, destination: path.join(claudeRoot, 'skills') }]
+  });
+}
+
 const errors = [];
 const created = [];
 const missing = [];
@@ -40,12 +62,15 @@ const validate = root => {
 
 try {
   skillsChecked = validate(sourceRoot);
-  const rootStat = statIfPresent(discoveryRoot);
-  if (rootStat && (!rootStat.isDirectory() || rootStat.isSymbolicLink())) errors.push('Refusing non-directory or linked .agents root.');
-  if (errors.length === 0) {
-    for (const link of links) {
+  for (const cfg of hostConfigs) {
+    const rootStat = statIfPresent(cfg.root);
+    if (rootStat && (!rootStat.isDirectory() || rootStat.isSymbolicLink())) {
+      errors.push(`Refusing non-directory or linked ${path.basename(cfg.root)} root.`);
+      continue;
+    }
+    for (const link of cfg.links) {
       const stat = statIfPresent(link.destination);
-      if (!stat) { missing.push(link); continue; }
+      if (!stat) { missing.push({ ...link, root: cfg.root }); continue; }
       if (!stat.isSymbolicLink()) { errors.push('Refusing existing non-link entry: ' + link.destination); continue; }
       try {
         if (!samePath(canonical(link.destination), canonical(link.source))) errors.push('Refusing link to a different target: ' + link.destination);
@@ -53,23 +78,28 @@ try {
     }
   }
   if (errors.length === 0 && !values.check) {
-    fs.mkdirSync(discoveryRoot, { recursive: true });
     for (const link of missing) {
-      fs.symlinkSync(process.platform === 'win32' ? link.source : path.relative(discoveryRoot, link.source), link.destination, process.platform === 'win32' ? 'junction' : 'dir');
+      fs.mkdirSync(link.root, { recursive: true });
+      fs.symlinkSync(process.platform === 'win32' ? link.source : path.relative(link.root, link.source), link.destination, process.platform === 'win32' ? 'junction' : 'dir');
       created.push(link.name);
     }
   }
   if (values.check && missing.length) errors.push('Missing discovery links: ' + missing.map(link => link.name).join(', '));
   if (errors.length === 0) {
-    for (const link of links) {
-      if (!samePath(canonical(link.destination), canonical(link.source))) errors.push('Discovery link verification failed: ' + link.name);
+    for (const cfg of hostConfigs) {
+      for (const link of cfg.links) {
+        if (!samePath(canonical(link.destination), canonical(link.source))) errors.push('Discovery link verification failed: ' + link.name);
+      }
+      const skillsLink = cfg.links.find(l => l.destination.endsWith(`${path.sep}skills`) || l.destination.endsWith('/skills'));
+      if (skillsLink) {
+        const registeredCount = validate(skillsLink.destination);
+        if (registeredCount !== skillsChecked) errors.push(`Registered skill count differs for ${cfg.host}.`);
+      }
     }
-    const registeredCount = validate(destinationRoot);
-    if (registeredCount !== skillsChecked) errors.push('Registered skill count differs from canonical source.');
   }
 } catch (error) { errors.push(error.message); }
 
-const result = { tool: 'setup-codex-skills', ok: errors.length === 0, mode: values.check ? 'check' : 'setup', skillsChecked, created, errors };
+const result = { tool: 'setup-codex-skills', ok: errors.length === 0, host, mode: values.check ? 'check' : 'setup', skillsChecked, created, errors };
 if (values.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 else {
   for (const error of errors) process.stderr.write(`ERROR: ${error}\n`);
