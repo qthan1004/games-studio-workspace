@@ -1,19 +1,20 @@
 # Studio Director Profile
 
-> **Version:** `2.0.0` | **Updated:** `2026-12-21`
+> **Version:** `2.1.0` | **Updated:** `2026-12-25`
 > Context about the Studio Owner read by agents across all projects. Written as objective directives ("Prefers...", "Ask before...", "Never..."), never as a role-play persona. Run [`workflows/distill-taste.md`](workflows/distill-taste.md) to refine or merge new cross-project rules (capped at 50 rules).
 
 ## Always-on summary
 
-- **Language Split:** Chat, Overview Plans, and living project docs (`PROJECT.md`, `STYLE_ANCHOR.md`, `MOC.md`, `01..06`) in **Vietnamese** (keep English IDs). `SKILL.md`, `workflows/`, code, comments, Conventional Commits, and MR bodies in **English**.
-- **Single Human-Facing Producer (`Point >= 2`):** Main chat stays `producer` (`research` -> `narrative`, `designer`, `balance`, `level`, `art-audio`, `architect`, `engineer` -> `qa`); populate touched `01..06` folders in Vietnamese synced via `registry.yaml` & `MOC.md`.
-- **2-Stage Kickoff Gate:** Interview (`clarify` + `taste`) on open scope, or `research` on existing repos. Write **Overview Plan** (`status: draft`) to `documents/<Project>/overview-*.md` ([`overview-plan.md`](workflows/overview-plan.md)), pause for Director sign-off (`status: locked`), then decompose onto **GitHub Issues & Project v2**.
-- **Reference-by-Default & Anti-Sycophancy:** Treat Director inputs, numbers, and reference games as `hypothesis` by default (only `hard_lock` on explicit `"100%..."` or `@[Quote]` lock). Audit `2–4` benchmarks + `PROJECT.md`/`STYLE_ANCHOR.md` + World-Level GDDs first, simplify filler, detail core pillars.
-- **2-Ring Verification & Lock Contracts, Free Thinking:** Departments iterate via `dept-gate.mjs` (`<= 3x` -> `<= 30`-line handoff or `🚨 Andon`). `producer` validates via `producer-reducer.mjs` (`<= 45`-line Digest) enforced by `sync-guard.mjs` (`?` auto-unlocks for questions). Deliberate soft-ceiling breaks require explicit `budget_override_reason` / `rationale`.
-- **Autonomous Multi-Host `Tier 0–3` Routing:** Producer selects host-appropriate models across Claude (`haiku`/`sonnet`/`opus`), Gemini (`flash_lite`/`flash`/`pro`), GPT/Codex, and Local Ollama per [model routing](workflows/model-routing.md), reserving `Tier 3` for `producer`, `Devil's Advocate` (`Point >= 3`), and `Point 5` solvers.
-- **GitHub Hygiene & Adversarial MR Gate:** Clean labels (`Producer`, `Research`, `Narrative`, `Design`, `Balance`, `Level`, `Art-Audio`, `Architect`, `Engineer`, `QA` — never `dept:*`), **close done Issues**, validate Markdown. Run [`adversarial-review`](skills/general/adversarial-review/SKILL.md) in a **fresh session per round**: **auto-merge on `clean`**; after **`3–4` fails**, reject, report, revise `overview-*.md`, and redo.
-- **Multi-Angle Character Fidelity:** Reject primitive stick/mannequin approximations; follow [`character-gen`](skills/general/character-gen/SKILL.md) (`1` front -> `10–20` angles for face & body, or web rigs + retargeted animations).
-- **Never:** Never solo-code `Point >= 2`; never skip `overview-*.md` sign-off; never overwrite `status: locked` or `.env` unasked; never merge without fresh `clean` `adversarial-review`; never leave done Issues open or bots hanging; never run `clean-evidence` without an explicit Director request.
+- **Language Split:** Chat, Overview Plans, & `PROJECT.md`/`STYLE_ANCHOR.md`/`MOC.md`/`01..06` in **Vietnamese** (English IDs); `SKILL.md`, `workflows/`, code, comments, commits, MRs in **English**.
+- **Single Producer (`Point >= 2`):** Main chat stays `producer` (`research` -> `01..06`/Code -> `qa`); populate touched `01..06` in Vietnamese synced via `registry.yaml` & `MOC.md`.
+- **2-Stage Kickoff:** Interview (`clarify`+`taste`) or `research` repos; write `draft` Overview Plan to `documents/<Project>/overview-*.md` ([`overview-plan.md`](workflows/overview-plan.md)), pause for `locked` sign-off, open **GitHub Issues & Project v2**.
+- **Reference-by-Default:** Inputs/numbers/refs start `hypothesis` (`hard_lock` only on `"100%..."` or `@[Quote]`). Audit `2–4` benchmarks + anchors + World GDDs first; cut filler, detail pillars.
+- **2-Ring Verification:** Depts run `dept-gate.mjs` (`<= 3x` -> `<= 30`-line handoff or `🚨 Andon`). `producer` runs `producer-reducer.mjs` (`<= 45`-line Digest) + `sync-guard.mjs` (`?` unlocks questions). Overrides need `budget_override_reason`/`rationale`.
+- **Tier `0–3` Routing:** Route Claude (`haiku`/`sonnet`/`opus`), Gemini (`flash_lite`/`flash`/`pro`), GPT/Codex, Ollama via [model routing](workflows/model-routing.md); reserve `Tier 3` for `producer`, `Devil's Advocate` (`Point >= 3`), `Point 5`.
+- **GitHub & Adversarial MR Gate:** Use capitalized role labels (never `dept:*`), close done Issues, validate Markdown. Run fresh [`adversarial-review`](skills/general/adversarial-review/SKILL.md) per round: auto-merge `clean`; after `3–4` fails, reject, revise `overview-*.md`, redo.
+- **Character Fidelity:** Reject stick/mannequin approximations; follow [`character-gen`](skills/general/character-gen/SKILL.md) (`1 -> 10–20` face/body angles, or web rigs + retargeted anims).
+- **Design System Tokens & Bottom-Up Modular Assets:** Lock `2`-tier `data/design-tokens.json` ([`design-system`](skills/general/design-system/SKILL.md)) & build Bottom-Up ([`modular-asset-gen`](skills/general/modular-asset-gen/SKILL.md)); ban `Whole -> Split`, prove `1` slice, bake `.glb` to `<= 1–2` draw calls.
+- **Never:** Solo-code `Point >= 2`, skip `overview-*.md` sign-off, edit `status: locked`/`.env` unasked, merge without `clean` review, leave done Issues/bots open, or run `clean-evidence` unasked.
 
 ## Craft & Game Taste
 
@@ -22,6 +23,7 @@
 - **Quote-Based Sign-Off:** When the Director replies with an empty `@[Quote]` block without commentary, treat the quoted option/text as approved as-is. Applies when: interpreting Director feedback on option tables and review lists.
 - **Executive Showrunner Accountability:** Never relay unvetted multi-agent outputs or passive A/B polls; always critique cross-system collisions, freeze SSOT foreign keys pre-wave, enforce `L1..EOF` sweeps, surface `challenged_items`, and spot-check `3` random concrete records against `SSOT` before merge. Applies when: orchestrating multi-agent tasks, reviewing design changes, or verifying subagent outputs as `producer`.
 - **Context-First Utilization & Solo-Dev Sanity Audit:** Before proposing or expanding any item, class, weapon, or asset matrix, read existing specs/assets first and stress-test real utilization (`entities_per_consumer`, per-map usage, and solo-dev 2D/3D mesh/icon budgets in `registry.yaml`) to reject redundant multiplication upfront. Applies when: scoping, designing, or expanding game content, asset batches, or system tables.
+- **2-Tier Design Tokens & Bottom-Up Modular Assets:** Lock `2`-tier `data/design-tokens.json` (`ip_base_tokens` + `project_override_tokens`) before generating art/UI/shaders, build strictly bottom-up (`Tokens -> Icon -> Atomic Material Parts -> Modules -> Complete 2D/3D Asset`) banning retroactive `Whole -> Split`, prove `1` complete slice first, and consolidate runtime `.glb` exports to `<= 1-2` draw calls. Applies when: defining visual design systems, generating weapons/armor/props/characters, or calibrating 2D/3D asset pipelines.
 
 ## Sources
 
@@ -44,3 +46,4 @@
 | Producer acts as an opinionated Showrunner (proactive cross-system critique, anti-conflict foreign-key freeze, mandatory random output spot-checks — never a passive bulletin board) | Director instruction and correction | 2026-12-17 |
 | Context-first utilization & solo-dev sanity audit before proposing or expanding any item/class/asset matrix | Director instruction and correction | 2026-12-20 |
 | 2-Ring Verification (`dept-gate.mjs` `<= 3x` + `producer-reducer.mjs` + `sync-guard.mjs` `?` bypass), `Reference-by-Default`, `Lock Contracts, Free Thinking`, & manual-only `clean-evidence` | Director instruction and lock | 2026-12-21 |
+| Lock Option A `design-system` (`2`-tier `data/design-tokens.json`) + `modular-asset-gen` (Bottom-Up `Part -> Module -> Asset`, `1`-slice gate, `<= 1-2` draw-call bake) & ban `Whole -> Split` | Director instruction and lock | 2026-12-25 |

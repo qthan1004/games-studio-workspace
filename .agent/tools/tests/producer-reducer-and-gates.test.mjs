@@ -431,6 +431,15 @@ test('validate-skills --general-purity catches leaked terms & setup-codex-skills
     const helpRes = runNode(path.join(TOOLS_DIR, 'setup-codex-skills.mjs'), ['--help']);
     assert.equal(helpRes.status, 0);
     assert.ok(helpRes.stdout.includes('--host <codex|claude|all>'));
+
+    const setupSrc = fs.readFileSync(path.join(TOOLS_DIR, 'setup-codex-skills.mjs'), 'utf8');
+    assert.match(setupSrc, /host === 'claude'[\s\S]*\['skills',\s*'workflows'\]\.map/);
+    const gitignore = fs.readFileSync(path.join(WORKSPACE_ROOT, '.gitignore'), 'utf8');
+    assert.ok(gitignore.includes('/.claude/skills') && gitignore.includes('/.claude/workflows'));
+
+    const checkRes = runNode(path.join(TOOLS_DIR, 'setup-codex-skills.mjs'), ['--host', 'all', '--check', '--json']);
+    assert.equal(checkRes.status, 0);
+    assert.equal(JSON.parse(checkRes.stdout).ok, true);
   } finally {
     fs.rmSync(ws, { recursive: true, force: true });
   }

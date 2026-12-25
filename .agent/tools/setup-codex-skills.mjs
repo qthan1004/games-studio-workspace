@@ -12,7 +12,7 @@ const { values } = parseArgs({ options: {
   help: { type: 'boolean', short: 'h', default: false }
 } });
 if (values.help) {
-  process.stdout.write('Usage: node .agent/tools/setup-codex-skills.mjs [--host <codex|claude|all>] [--check] [--json] [--help]\n\nLink canonical Studio skills into workspace .agents/skills (Codex) and/or .claude/skills (Claude).\n--check verifies without writing. Existing unrelated entries are never replaced.\n');
+  process.stdout.write('Usage: node .agent/tools/setup-codex-skills.mjs [--host <codex|claude|all>] [--check] [--json] [--help]\n\nLink canonical Studio skills and workflows into workspace .agents/ (Codex) and/or .claude/ (Claude) skills and workflows.\n--check verifies without writing. Existing unrelated entries are never replaced.\n');
   process.exit(0);
 }
 
@@ -38,7 +38,7 @@ if (host === 'claude' || host === 'all') {
   hostConfigs.push({
     host: 'claude',
     root: claudeRoot,
-    links: [{ name: '.claude/skills', source: sourceRoot, destination: path.join(claudeRoot, 'skills') }]
+    links: ['skills', 'workflows'].map(name => ({ name: `.claude/${name}`, source: path.join(workspace, '.agent', name), destination: path.join(claudeRoot, name) }))
   });
 }
 

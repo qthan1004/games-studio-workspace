@@ -25,6 +25,7 @@ Deliver cohesive visuals, punchy audio, and visceral feedback that read clearly 
 3. **Binary Raster/Alpha & Source-Leak Audit (`asset-manifest.json`):**
    - Inspect actual binary PNG/WebP headers, dimensions, real alpha channels (reject baked grey-white checkerboards), and multiples-of-4 block compression sizes.
    - **Zero Source Leaks:** Keep `.psd`, `.blend`, `.kra`, and `.xcf` strictly inside `assets_source/**` — never inside runtime `<asset_root>/**`. Record source, license, and AI disclosure in `asset-manifest.json`.
+   - **Design Tokens & Bottom-Up Modular Assets:** Lock `data/design-tokens.json` via [`../../general/design-system/SKILL.md`](../../general/design-system/SKILL.md) before generating art/UI/shaders, and produce weapons, armor, props, and characters strictly bottom-up (`Tokens -> Icon -> Atomic Parts -> Modules -> Asset`) via [`../../general/modular-asset-gen/SKILL.md`](../../general/modular-asset-gen/SKILL.md) and [`../../../workflows/modular-asset-assembly.md`](../../../workflows/modular-asset-assembly.md) (banning retroactive `Whole -> Split`).
    - For characters, follow [`../../general/character-gen/SKILL.md`](../../general/character-gen/SKILL.md) and [`../../../workflows/multi-view-character.md`](../../../workflows/multi-view-character.md) (`1 -> 10–20` angles or open web rigs); use `cli-bridge` (`blender`, `krita`, `gimp`, `audacity`) when installed.
 
 ## Audio & Non-Simulation Juice
