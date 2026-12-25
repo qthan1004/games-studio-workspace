@@ -5,14 +5,16 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { spawnSync } from 'node:child_process';
 
+const defaultWorkspace = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const { values } = parseArgs({ options: {
   check: { type: 'boolean', default: false },
   host: { type: 'string', default: 'codex' },
+  workspace: { type: 'string', default: defaultWorkspace },
   json: { type: 'boolean', default: false },
   help: { type: 'boolean', short: 'h', default: false }
 } });
 if (values.help) {
-  process.stdout.write('Usage: node .agent/tools/setup-codex-skills.mjs [--host <codex|claude|all>] [--check] [--json] [--help]\n\nLink canonical Studio skills into workspace .agents/skills (Codex) and/or .claude/skills (Claude).\n--check verifies without writing. Existing unrelated entries are never replaced.\n');
+  process.stdout.write('Usage: node .agent/tools/setup-codex-skills.mjs [--workspace <dir>] [--host <codex|claude|all>] [--check] [--json] [--help]\n\nLink canonical Studio skills and workflows into workspace .agents/ (Codex) and/or .claude/ (Claude) skills and workflows.\n--check verifies without writing. Existing unrelated entries are never replaced.\n');
   process.exit(0);
 }
 
@@ -22,7 +24,7 @@ if (!['codex', 'claude', 'all'].includes(host)) {
   process.exit(2);
 }
 
-const workspace = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const workspace = path.resolve(values.workspace || defaultWorkspace);
 const sourceRoot = path.join(workspace, '.agent', 'skills');
 const hostConfigs = [];
 if (host === 'codex' || host === 'all') {
@@ -38,7 +40,7 @@ if (host === 'claude' || host === 'all') {
   hostConfigs.push({
     host: 'claude',
     root: claudeRoot,
-    links: [{ name: '.claude/skills', source: sourceRoot, destination: path.join(claudeRoot, 'skills') }]
+    links: ['skills', 'workflows'].map(name => ({ name: `.claude/${name}`, source: path.join(workspace, '.agent', name), destination: path.join(claudeRoot, name) }))
   });
 }
 
@@ -53,7 +55,7 @@ const statIfPresent = target => {
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 };
 const validate = root => {
-  const result = spawnSync(process.execPath, [path.join(workspace, '.agent', 'tools', 'validate-skills.mjs'), '--root', root, '--strict', '--json'], { encoding: 'utf8' });
+  const result = spawnSync(process.execPath, [path.join(import.meta.dirname, 'validate-skills.mjs'), '--root', root, '--strict', '--json'], { encoding: 'utf8' });
   if (result.error) throw result.error;
   const report = JSON.parse(result.stdout);
   if (result.status !== 0) errors.push(...report.errors);

@@ -1,6 +1,6 @@
 # Studio Skills — Master Roadmap
 
-**Version:** `2.0.0` | **Released:** `2026-12-21`
+**Version:** `2.1.0` | **Released:** `2026-12-25`
 
 Fast-scan navigation map for all studio skills across Claude Code, Gemini/Antigravity, and GPT/Codex. Load only the skills needed for the active task.
 
@@ -12,7 +12,7 @@ Active Task Skills = [General Rules Touched] + [Active Studio Role(s)] + [Projec
 
 | Cluster | Path | Purpose | Roadmap |
 |---|---|---|---|
-| **1. General (`13`)** | `general/*` | Universal rules enforced across **every** role whenever touching that activity | [general/README.md](general/README.md) |
+| **1. General (`15`)** | `general/*` | Universal rules enforced across **every** role whenever touching that activity | [general/README.md](general/README.md) |
 | **2. Roles (`10`)** | `roles/*` | Department playbooks (`01..06`, Code, QA, Research, Producer) | [roles/README.md](roles/README.md) |
 | **3. Specialist** | `Projects/<game>/.agent/skills/*` | Per-game Engine & Genre skills isolated inside each game repo | `Projects/<game>/.agent/skills/README.md` |
 
@@ -34,6 +34,8 @@ flowchart LR
 - **Director preferences (`DIRECTOR_PROFILE.md`) & game soul (`STYLE_ANCHOR.md`)** -> [`general/taste`](general/taste/SKILL.md)
 - **Resolving open gameplay/scope/architecture decisions** -> [`general/clarify`](general/clarify/SKILL.md)
 - **Single-branch Git, staging safety, Conventional Commits & SemVer** -> [`general/git`](general/git/SKILL.md)
+- **Layer 0 visual design tokens (`data/design-tokens.json`, `CIELAB/WCAG`, `RGBA` mask)** -> [`general/design-system`](general/design-system/SKILL.md)
+- **Bottom-Up modular assets (`Tokens -> Icon -> Parts -> Modules -> Asset`)** -> [`general/modular-asset-gen`](general/modular-asset-gen/SKILL.md) ([`workflows/modular-asset-assembly.md`](../workflows/modular-asset-assembly.md))
 - **Multi-angle character sheets (`1 -> 10..20` angles) & web rig retargeting** -> [`general/character-gen`](general/character-gen/SKILL.md)
 - **Merge Request / Pull Request template (`Name`, `Agent`, `Description`)** -> [`general/mr`](general/mr/SKILL.md)
 - **Fresh-session independent MR review, auto-merge & `3–4x` circuit-breaker** -> [`general/adversarial-review`](general/adversarial-review/SKILL.md)

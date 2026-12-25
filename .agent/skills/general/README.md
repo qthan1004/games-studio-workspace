@@ -1,6 +1,6 @@
 # General Skills Cluster — Roadmap
 
-**Version:** `2.0.0` | **Released:** `2026-12-21`
+**Version:** `2.1.0` | **Released:** `2026-12-25`
 
 Universal rules that apply **regardless of which Studio Role you hold**. Load only the general skill(s) matching the active operation.
 
@@ -8,11 +8,11 @@ Universal rules that apply **regardless of which Studio Role you hold**. Load on
 
 ```mermaid
 flowchart LR
-    Start["Start / Orient (guardrails, taste, clarify, critical-design-research, context-scout)"] --> Work["Execute Work (hygiene, character-gen, cli-bridge, sync)"]
+    Start["Start / Orient (guardrails, taste, clarify, critical-design-research, context-scout)"] --> Work["Execute Work (design-system, modular-asset-gen, character-gen, hygiene, cli-bridge, sync)"]
     Work --> Close["Review, Merge & Manual Clean (sync, git, mr, adversarial-review, clean-evidence)"]
 ```
 
-## Catalog (`13` Skills)
+## Catalog (`15` Skills)
 
 | Skill | Version | Trigger — Load When... | Companion Tool / Workflow |
 |---|---|---|---|
@@ -21,6 +21,8 @@ flowchart LR
 | [`sync`](sync/SKILL.md) | `2.0.0` | Creating or changing mechanics, `budgets:`, `lexical_guard:`, stats, schemas, or statuses | `check-sync.mjs` & `producer-reducer.mjs` |
 | [`taste`](taste/SKILL.md) | `1.0.0` | Aligning output with Director taste / `STYLE_ANCHOR.md`, or recording a user correction | [`workflows/distill-taste.md`](../../workflows/distill-taste.md) |
 | [`clarify`](clarify/SKILL.md) | `1.1.0` | Running upfront project/feature discovery interviews & High-Level Overview Plan sign-off | [`workflows/overview-plan.md`](../../workflows/overview-plan.md) |
+| [`design-system`](design-system/SKILL.md) | `1.0.0` | Locking `2`-tier `data/design-tokens.json` for 2D prompts, `CIELAB`, `RGBA` masks, UI, & portals | [`modular-asset-gen`](modular-asset-gen/SKILL.md) |
+| [`modular-asset-gen`](modular-asset-gen/SKILL.md) | `1.0.0` | Building weapons, armor, props, & characters Bottom-Up (`Part -> Module -> Asset`, `<= 1-2` calls) | [`workflows/modular-asset-assembly.md`](../../workflows/modular-asset-assembly.md) |
 | [`character-gen`](character-gen/SKILL.md) | `1.0.0` | Sourcing open web character rigs + animations or generating `1 -> 10..20` multi-angle sheets | [`workflows/multi-view-character.md`](../../workflows/multi-view-character.md) |
 | [`git`](git/SKILL.md) | `1.0.0` | Creating a branch, staging files, writing a Conventional Commit, pushing, or cutting SemVer | `inspect-staging.mjs` & [`workflows/release-version.md`](../../workflows/release-version.md) |
 | [`mr`](mr/SKILL.md) | `1.1.0` | Opening, reviewing, or auto-merging a Merge Request / Pull Request (`Name`, `Agent`, `Description`) | `gh-studio.mjs mr-create` / `mr-merge` |

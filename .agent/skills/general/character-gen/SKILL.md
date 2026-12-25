@@ -14,6 +14,8 @@ Produce authentic, consistent game characters (never crude primitive stick/cylin
 
 ## Choose the Right Production Track
 
+Lock character skin/face SDF ramps, ink weight, and faction (`Channel R`) vs. grade (`Channel G/B`) tokens in `data/design-tokens.json` via [`../design-system/SKILL.md`](../design-system/SKILL.md) first, and pair modular outfits/hair/gear via [`../modular-asset-gen/SKILL.md`](../modular-asset-gen/SKILL.md) (`CC0` humanoid base + `6-8` soft archetype bodies + rigid bone-socket props, keeping `assets_source/` layered and runtime `.glb` consolidated to `<= 1-2` draw calls).
+
 1. **Track A — Sourced Open-License Rig/Model + Engine Animation:**
    - Fetch verified open-license (`CC0`, `CC-BY`, `MIT`) character assets from trusted repositories (e.g., VRoid/VRM `.vrm` anime humanoids, `.glb` skeletal characters, or open Spine/2D rigs).
    - Record source URL, license, author attribution, and target scale in `<asset_root>/asset-manifest.json`.

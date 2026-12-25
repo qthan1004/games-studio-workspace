@@ -8,10 +8,10 @@ This repository contains **only the studio operating system** — skills, workfl
 
 - **Single-Chat `producer` Captain:** For `Point >= 2` work, one human-facing `producer` session orchestrates all specialist subagents via `ROLE:` Context Packets, `dept-gate.mjs` (Inner Loop), and `producer-reducer.mjs` (Outer Gate).
 - **Skills (`.agent/skills/`)** — Split into two clean clusters with fast-scan `README.md` roadmaps:
-  - [`general/`](.agent/skills/general/README.md) (`13` skills): Universal rules enforced across every role (`guardrails`, `critical-design-research`, `sync`, `taste`, `clarify`, `character-gen`, `git`, `mr`, `adversarial-review`, `hygiene`, `cli-bridge`, `context-scout`, `clean-evidence`).
+  - [`general/`](.agent/skills/general/README.md) (`15` skills): Universal rules enforced across every role (`guardrails`, `critical-design-research`, `sync`, `taste`, `clarify`, `design-system`, `modular-asset-gen`, `character-gen`, `git`, `mr`, `adversarial-review`, `hygiene`, `cli-bridge`, `context-scout`, `clean-evidence`).
   - [`roles/`](.agent/skills/roles/README.md) (`10` roles): Department playbooks (`producer`, `research`, `narrative`, `designer`, `balance`, `level`, `art-audio`, `architect`, `engineer`, `qa`).
 - **Per-Game Specialist Tier (`Projects/<game>/.agent/skills/`):** Engine- and genre-specific skills live inside each standalone game repository, keeping the workspace `100%` general.
-- **Workflows (`.agent/workflows/`)** — Multi-step studio procedures (`overview-plan`, `bootstrap-project`, `parallel-dispatch`, `executive-consistency-audit`, `model-routing`, `context-scout`, `multi-view-character`, `distill-taste`, `polish-scorecard`, `release-version`).
+- **Workflows (`.agent/workflows/`)** — Multi-step studio procedures (`overview-plan`, `bootstrap-project`, `parallel-dispatch`, `executive-consistency-audit`, `model-routing`, `context-scout`, `modular-asset-assembly`, `multi-view-character`, `distill-taste`, `polish-scorecard`, `release-version`).
 - **Experimental Skills Lab (`skills-lab/`)** — Isolated staging sandbox for experimental skills (`skills-lab/<project>/`) kept outside `.agent/skills/` to prevent auto-discovery pollution during standard studio sessions.
 - **Tools & Hooks (`.agent/tools/`, `.agent/hooks/`)** — 100% unified zero-dependency **Node.js ESM (`.mjs`)** CLI utilities and lifecycle guards.
 - **Studio Documentation (`documents/`)**:
@@ -28,7 +28,7 @@ Verify with `node .agent/tools/setup-codex-skills.mjs --host all --check --json`
 
 ```text
 .
-├── .agent/                  # Preflight, Director Profile, skills (13 general + 10 roles), workflows, Node.js tools & hooks
+├── .agent/                  # Preflight, Director Profile, skills (15 general + 10 roles), workflows, Node.js tools & hooks
 ├── documents/               # Studio architecture blueprints and engineering standards
 ├── skills-lab/              # Isolated staging sandbox for experimental skills
 ├── Projects/                # Standalone per-game Git repositories tracked as Git Submodules (.gitmodules)
