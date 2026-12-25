@@ -430,16 +430,50 @@ test('validate-skills --general-purity catches leaked terms & setup-codex-skills
 
     const helpRes = runNode(path.join(TOOLS_DIR, 'setup-codex-skills.mjs'), ['--help']);
     assert.equal(helpRes.status, 0);
+    assert.ok(helpRes.stdout.includes('--workspace <dir>'));
     assert.ok(helpRes.stdout.includes('--host <codex|claude|all>'));
 
-    const setupSrc = fs.readFileSync(path.join(TOOLS_DIR, 'setup-codex-skills.mjs'), 'utf8');
-    assert.match(setupSrc, /host === 'claude'[\s\S]*\['skills',\s*'workflows'\]\.map/);
     const gitignore = fs.readFileSync(path.join(WORKSPACE_ROOT, '.gitignore'), 'utf8');
     assert.ok(gitignore.includes('/.claude/skills') && gitignore.includes('/.claude/workflows'));
 
-    const checkRes = runNode(path.join(TOOLS_DIR, 'setup-codex-skills.mjs'), ['--host', 'all', '--check', '--json']);
-    assert.equal(checkRes.status, 0);
-    assert.equal(JSON.parse(checkRes.stdout).ok, true);
+    const ws2 = makeTempDir('gs-host-links-');
+    try {
+      const ws2Skills = path.join(ws2, '.agent', 'skills');
+      const ws2Gen = path.join(ws2Skills, 'general', 'sample');
+      const ws2Workflows = path.join(ws2, '.agent', 'workflows');
+      fs.mkdirSync(ws2Gen, { recursive: true });
+      fs.mkdirSync(ws2Workflows, { recursive: true });
+      fs.writeFileSync(path.join(ws2Skills, 'README.md'), '# Skills\n', 'utf8');
+      fs.writeFileSync(path.join(ws2Skills, 'general', 'README.md'), '# General\n', 'utf8');
+      fs.writeFileSync(path.join(ws2Workflows, 'sample.md'), '# Sample Workflow\n', 'utf8');
+      fs.writeFileSync(
+        path.join(ws2Gen, 'SKILL.md'),
+        `---\nname: sample\nversion: "1.0.0"\nreleased: "2026-12-21"\ndescription: "Sample skill for testing host discovery links. Not for production."\n---\n# Sample\n\nSee [Sample](../../../workflows/sample.md).\n\n## Gotchas\n- None.\n`,
+        'utf8'
+      );
+
+      const setupRes = runNode(path.join(TOOLS_DIR, 'setup-codex-skills.mjs'), [
+        '--workspace', ws2, '--host', 'all', '--json'
+      ]);
+      assert.equal(setupRes.status, 0);
+      const setupOut = JSON.parse(setupRes.stdout);
+      assert.equal(setupOut.ok, true);
+      assert.equal(setupOut.skillsChecked, 1);
+      for (const link of ['.agents/skills', '.agents/workflows', '.claude/skills', '.claude/workflows']) {
+        assert.ok(setupOut.created.includes(link), `expected created link ${link}`);
+      }
+
+      const checkRes = runNode(path.join(TOOLS_DIR, 'setup-codex-skills.mjs'), [
+        '--workspace', ws2, '--host', 'all', '--check', '--json'
+      ]);
+      assert.equal(checkRes.status, 0);
+      const checkOut = JSON.parse(checkRes.stdout);
+      assert.equal(checkOut.ok, true);
+      assert.equal(checkOut.skillsChecked, 1);
+      assert.equal(checkOut.errors.length, 0);
+    } finally {
+      fs.rmSync(ws2, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(ws, { recursive: true, force: true });
   }
