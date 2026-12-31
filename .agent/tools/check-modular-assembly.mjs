@@ -243,8 +243,8 @@ function resolveSharedRoot(graphDir) {
   const segments = graphDir.split(path.sep);
   for (let i = segments.length - 1; i >= 0; i--) {
     const seg = segments[i].toLowerCase();
-    if ((seg === 'artist-lab' || seg === 'projects') && i + 1 < segments.length) {
-      return segments.slice(0, i + 2).join(path.sep);
+    if (seg === 'artist-lab' || seg === 'projects') {
+      return i + 1 < segments.length ? segments.slice(0, i + 2).join(path.sep) : graphDir;
     }
   }
   dir = graphDir;
@@ -264,7 +264,7 @@ function resolveSharedRoot(graphDir) {
   return graphDir;
 }
 
-function glbTriangleCount(doc) {
+function glbSceneStats(doc) {
   const meshTris = mesh => {
     let count = 0;
     for (const p of mesh?.primitives || []) {
@@ -281,30 +281,39 @@ function glbTriangleCount(doc) {
   };
   if (Array.isArray(doc.scenes) && doc.scenes.length > 0) {
     const scene = doc.scenes[doc.scene ?? 0];
-    if (scene && Array.isArray(scene.nodes)) {
-      let total = 0;
-      const visit = (idx, ancestors) => {
-        if (ancestors.has(idx)) return;
-        const node = doc.nodes?.[idx];
-        if (!node) return;
-        if (node.mesh !== undefined && doc.meshes?.[node.mesh]) {
-          total += meshTris(doc.meshes[node.mesh]);
-        }
-        if (Array.isArray(node.children) && node.children.length) {
-          const next = new Set(ancestors);
-          next.add(idx);
-          for (const child of node.children) visit(child, next);
-        }
-      };
+    if (!scene) return { tris: 0, reachableMeshes: 0 };
+    let total = 0;
+    let reachableMeshes = 0;
+    const visit = (idx, ancestors) => {
+      if (ancestors.has(idx)) return;
+      const node = doc.nodes?.[idx];
+      if (!node) return;
+      if (node.mesh !== undefined && doc.meshes?.[node.mesh]) {
+        reachableMeshes++;
+        total += meshTris(doc.meshes[node.mesh]);
+      }
+      if (Array.isArray(node.children) && node.children.length) {
+        const next = new Set(ancestors);
+        next.add(idx);
+        for (const child of node.children) visit(child, next);
+      }
+    };
+    if (Array.isArray(scene.nodes)) {
       for (const rootIdx of scene.nodes) visit(rootIdx, new Set());
-      return total;
     }
+    return { tris: total, reachableMeshes };
   }
   const nodesWithMesh = (doc.nodes || []).filter(n => n.mesh !== undefined && doc.meshes?.[n.mesh]);
   if (nodesWithMesh.length) {
-    return nodesWithMesh.reduce((sum, n) => sum + meshTris(doc.meshes[n.mesh]), 0);
+    return {
+      tris: nodesWithMesh.reduce((sum, n) => sum + meshTris(doc.meshes[n.mesh]), 0),
+      reachableMeshes: nodesWithMesh.length
+    };
   }
-  return (doc.meshes || []).reduce((sum, m) => sum + meshTris(m), 0);
+  return {
+    tris: (doc.meshes || []).reduce((sum, m) => sum + meshTris(m), 0),
+    reachableMeshes: (doc.meshes || []).length
+  };
 }
 
 function hasDotSegment(base, target) {
@@ -599,10 +608,15 @@ export function checkAssembly(graphPath, runtimePath, {inputsOnly = false} = {})
     requireValue(graph.runtime_sha256 === hash, 'Runtime differs from runtime_sha256');
     const {doc} = readGlb(runtime);
     const primitives = doc.meshes?.flatMap(mesh => mesh.primitives);
-    requireValue(primitives?.length && primitives.every(p => doc.accessors?.[p.attributes?.POSITION]?.type === 'VEC3'),
-      'Expected runtime primitives with POSITION');
+    requireValue(primitives?.length && primitives.every(p => {
+      const pos = doc.accessors?.[p.attributes?.POSITION];
+      return pos?.type === 'VEC3' && Number.isSafeInteger(pos.count) && pos.count > 0;
+    }), 'Expected runtime primitives with non-empty POSITION');
     primitiveCount = primitives.length;
-    runtimeTris = glbTriangleCount(doc);
+    const stats = glbSceneStats(doc);
+    requireValue(!doc.meshes?.length || stats.reachableMeshes > 0,
+      'Runtime GLB active scene has no reachable meshes');
+    runtimeTris = stats.tris;
     if (metrics?.tris !== undefined && metrics?.tris !== null) {
       const tol = Math.max(2, Math.ceil(runtimeTris * 0.02));
       requireValue(Math.abs(metrics.tris - runtimeTris) <= tol,

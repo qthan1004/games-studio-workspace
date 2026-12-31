@@ -537,3 +537,108 @@ test('R2-04: Artist-lab lab root boundary, bench_05 layout, and dotfile generato
     assert.throws(() => checkAssembly(graph), /outside allowed root/);
   }
 });
+
+test('R3-01: resolveSharedRoot scopes graphs directly in Artist-lab/ or Projects/ to graphDir', t => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'direct-root-'));
+  const prevWs = process.env.STUDIO_WORKSPACE;
+  process.env.STUDIO_WORKSPACE = ws;
+  t.after(() => {
+    if (prevWs === undefined) delete process.env.STUDIO_WORKSPACE;
+    else process.env.STUDIO_WORKSPACE = prevWs;
+    fs.rmSync(ws, { recursive: true, force: true });
+  });
+  fs.mkdirSync(path.join(ws, '.agent', 'skills'), { recursive: true });
+  const makeGraph = (dir, assetId, generator) => {
+    fs.mkdirSync(dir, { recursive: true });
+    const write = (name, data) => fs.writeFileSync(path.join(dir, name), data);
+    const parts = ['blade', 'guard'].map((role, i) => {
+      write(role + '.glb', wedge(10 + i, 2 + i));
+      return { part_id: role, role: i === 0 ? 'plate' : role, source: role + '.glb', thickness_profile: [0, 0.5, 1].map(position => ({
+        position, width_mm: 20, thickness_mm: 10 + i - position * 8, profile: 'rectangular'
+      })) };
+    });
+    const evidence = { isolated_views: ['blade.png', 'guard.png'], exploded_view: 'exploded.png', assembled_views: ['a.png', 'b.png', 'c.png', 'd.png'], native_view: 'native.png' };
+    for (const [idx, name] of Object.values(evidence).flat().entries()) write(name, image(idx + 1));
+    const graphPath = path.join(dir, 'assembly_graph.json');
+    const doc = { asset_id: assetId, category: 'weapons', mode: '3d', family_id: 'blade', generator, parts, evidence, modules: [{ module_id: 'm', parts: ['blade', 'guard'] }] };
+    const save = () => write('assembly_graph.json', JSON.stringify(doc));
+    save();
+    return { graphPath, doc, save };
+  };
+
+  const artistDir = path.join(ws, 'Artist-lab');
+  const projectsDir = path.join(ws, 'Projects');
+  const leakPy = path.join(projectsDir, 'other', 'leak.py');
+  const artistGen = path.join(artistDir, 'local_gen.py');
+  const projGen = path.join(projectsDir, 'local_proj_gen.py');
+  const benchDir = path.join(artistDir, 'Osterra-Artist-Workflow-Lab', '_smoke_outputs', 'bench_05_after', 'variant_a');
+  const benchGen = path.join(artistDir, 'Osterra-Artist-Workflow-Lab', 'bench_05_object_family', 'family_blade.py');
+  for (const [file, text] of [[leakPy, '# leak\n'], [artistGen, '# ok\n'], [projGen, '# ok\n'], [benchGen, '# bench\n']]) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+  }
+
+  const directArtist = makeGraph(artistDir, 'direct_artist', '../Projects/other/leak.py');
+  assert.throws(() => checkAssembly(directArtist.graphPath), /outside graph folder/);
+  directArtist.doc.generator = 'local_gen.py';
+  directArtist.save();
+  checkAssembly(directArtist.graphPath);
+
+  const directProj = makeGraph(projectsDir, 'direct_proj', '../Artist-lab/local_gen.py');
+  assert.throws(() => checkAssembly(directProj.graphPath), /outside graph folder/);
+  directProj.doc.generator = 'local_proj_gen.py';
+  directProj.save();
+  checkAssembly(directProj.graphPath);
+
+  const bench = makeGraph(benchDir, 'variant_a', '../../../bench_05_object_family/family_blade.py');
+  checkAssembly(bench.graphPath);
+});
+
+test('R3-02: runtime GLB rejects count 0 POSITION accessor and empty active scene', t => {
+  const { root, graph, doc, write, save } = fixture(t);
+  const runtimePath = path.join(root, 'example.glb');
+  const baseGlb = wedge(21, 5);
+  const rebuild = mutate => {
+    const jsonLen = baseGlb.readUInt32LE(12);
+    const gltfDoc = JSON.parse(baseGlb.subarray(20, 20 + jsonLen).toString('utf8'));
+    const binChunk = baseGlb.subarray(20 + jsonLen);
+    mutate(gltfDoc);
+    const raw = JSON.stringify(gltfDoc);
+    const jsonBuf = Buffer.from(raw.padEnd(Math.ceil(raw.length / 4) * 4));
+    const totalLen = 20 + jsonBuf.length + binChunk.length;
+    const header = Buffer.from(new Uint32Array([0x46546c67, 2, totalLen, jsonBuf.length, 0x4e4f534a]).buffer);
+    return Buffer.concat([header, jsonBuf, binChunk]);
+  };
+  const useRuntime = bytes => {
+    fs.writeFileSync(runtimePath, bytes);
+    doc.runtime_sha256 = createHash('sha256').update(bytes).digest('hex');
+    save();
+  };
+
+  write('master_graph.json', '{}');
+  doc.phase = 'optimize';
+  doc.master_ref = 'master_graph.json';
+  doc.budget_mode = 'enforce';
+  doc.metrics = { tris: 0, materials: 1, bones: 0, morphs: 0, draw_calls: 1 };
+  doc.budgets = { tris: 0, materials: 1, bones: 0, morphs: 0, draw_calls: 1 };
+
+  useRuntime(rebuild(d => { d.accessors[0].count = 0; }));
+  assert.throws(() => checkAssembly(graph, runtimePath), /non-empty POSITION/);
+
+  useRuntime(rebuild(d => { delete d.meshes[0].primitives[0].indices; d.accessors[0].count = 0; }));
+  assert.throws(() => checkAssembly(graph, runtimePath), /non-empty POSITION/);
+
+  useRuntime(rebuild(d => { d.scenes = [{ nodes: [] }]; }));
+  assert.throws(() => checkAssembly(graph, runtimePath), /no reachable meshes/);
+
+  useRuntime(rebuild(d => { d.scenes = [{}]; }));
+  assert.throws(() => checkAssembly(graph, runtimePath), /no reachable meshes/);
+
+  useRuntime(baseGlb);
+  doc.metrics.tris = 12;
+  doc.budgets.tris = 12;
+  save();
+  const ok = checkAssembly(graph, runtimePath);
+  assert.equal(ok.runtime_tris, 12);
+  assert.equal(ok.metrics_status, 'tris_verified');
+});

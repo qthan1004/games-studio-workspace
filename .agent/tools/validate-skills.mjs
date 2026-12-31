@@ -210,8 +210,9 @@ if (values['general-purity']) {
         if (!fenceChar) {
           fenceChar = marker[0];
           fenceLen = marker.length;
-          const tokens = info.trim().toLowerCase().split(/\s+/).filter(Boolean);
-          fenceIsExample = tokens.some(t => t === 'purity-example' || t === 'example');
+          const normInfo = info.trim().toLowerCase();
+          const tokens = normInfo.split(/\s+/).filter(Boolean);
+          fenceIsExample = !normInfo.includes('counter-example') && tokens.some(t => t === 'purity-example' || t === 'example');
           continue;
         }
         if (marker[0] === fenceChar && marker.length >= fenceLen && info.trim() === '') {
