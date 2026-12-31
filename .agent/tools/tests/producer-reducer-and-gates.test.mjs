@@ -921,3 +921,111 @@ test('validate-skills --general-purity: catches FK-<n> producer packet labels ca
     fs.rmSync(ws, { recursive: true, force: true });
   }
 });
+
+test('R3-03: validate-skills counter-example fence is never skipped alongside example', () => {
+  const ws = makeTempDir('gs-purity-ce-');
+  try {
+    const skillsDir = path.join(ws, '.agent', 'skills');
+    const genDir = path.join(skillsDir, 'general', 'sample');
+    fs.mkdirSync(genDir, { recursive: true });
+    fs.writeFileSync(path.join(skillsDir, 'README.md'), '# Skills\n', 'utf8');
+    fs.writeFileSync(path.join(skillsDir, 'general', 'README.md'), '# General\n', 'utf8');
+    fs.writeFileSync(
+      path.join(genDir, 'SKILL.md'),
+      [
+        '---',
+        'name: sample',
+        'version: "1.0.0"',
+        'released: "2026-12-31"',
+        'description: "Sample skill for counter-example fence check. Not for production."',
+        '---',
+        '# Sample',
+        '```example counter-example',
+        'VRoid',
+        '```',
+        '```counter-example example',
+        'Nano Banana',
+        '```',
+        '```example',
+        'VRoid',
+        '```',
+        '## Gotchas',
+        '- None.'
+      ].join('\n'),
+      'utf8'
+    );
+    const res = runNode(path.join(TOOLS_DIR, 'validate-skills.mjs'), [
+      '--root', skillsDir, '--strict', '--general-purity', '--json'
+    ], { env: { STUDIO_WORKSPACE: ws } });
+    assert.equal(res.status, 1);
+    const out = JSON.parse(res.stdout);
+    const entry = out.purityFindings[0];
+    assert.equal(entry.count, 2);
+    assert.deepEqual(entry.terms, ['VRoid', 'Nano Banana']);
+    assert.ok(out.purityAllowed.some(a => a.kind === 'fence' && a.value === 'VRoid' && a.line === 15));
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('R3-04: check-sync rejects explicit whitespace-only rationale distinct from omitted', () => {
+  const ws = makeTempDir('gs-sync-ws-rat-');
+  const proj = path.join(ws, 'Projects', 'test-game');
+  createMinimalProject(proj);
+  try {
+    const itemsPath = path.join(proj, 'data', 'items.json');
+    fs.writeFileSync(itemsPath, JSON.stringify({ lines: Array.from({ length: 10 }, (_, i) => i) }, null, 2), 'utf8');
+    spawnSync('git', ['init'], { cwd: proj });
+    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: proj });
+    spawnSync('git', ['config', 'user.name', 'Test'], { cwd: proj });
+    spawnSync('git', ['add', '.'], { cwd: proj });
+    spawnSync('git', ['commit', '-m', 'init'], { cwd: proj });
+
+    fs.writeFileSync(itemsPath, JSON.stringify({ lines: Array.from({ length: 240 }, (_, i) => i) }, null, 2), 'utf8');
+
+    // Omitted rationale warns CONCERNS with 0 errors in non-strict mode.
+    let res = runNode(path.join(TOOLS_DIR, 'check-sync.mjs'), ['--project', proj, '--json']);
+    assert.equal(res.status, 0);
+    const omittedOut = JSON.parse(res.stdout);
+    assert.equal(omittedOut.errors.length, 0);
+    assert.equal(omittedOut.concerns.length, 1);
+
+    // Explicit whitespace-only and empty flags are errors even in non-strict mode.
+    for (const badVal of ['            ', '']) {
+      res = runNode(path.join(TOOLS_DIR, 'check-sync.mjs'), ['--project', proj, '--json-delta-rationale', badVal, '--json']);
+      assert.equal(res.status, 1);
+      const badOut = JSON.parse(res.stdout);
+      assert.ok(badOut.errors.some(e => /invalid.*rationale.*empty/i.test(e)), JSON.stringify(badOut.errors));
+      assert.equal(badOut.concerns.length, 1);
+    }
+
+    // Explicit whitespace-only handoff rationale is rejected without reading the next line.
+    const handoff = path.join(ws, 'handoff.md');
+    fs.writeFileSync(handoff, 'Status: VERIFIED\njson_delta_rationale:    \nNotes: next line text\n', 'utf8');
+    res = runNode(path.join(TOOLS_DIR, 'check-sync.mjs'), ['--project', proj, '--handoff', handoff, '--json']);
+    assert.equal(res.status, 1);
+    const hOut = JSON.parse(res.stdout);
+    assert.ok(hOut.errors.some(e => /invalid.*rationale.*empty/i.test(e)), JSON.stringify(hOut.errors));
+
+    // Valid rationale clears CONCERNS in strict mode.
+    res = runNode(path.join(TOOLS_DIR, 'check-sync.mjs'), ['--project', proj, '--strict', '--json-delta-rationale', 'Bulk item import for release', '--json']);
+    assert.equal(res.status, 0);
+    assert.equal(JSON.parse(res.stdout).concerns.length, 0);
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('R3-05: .gitignore drops obsolete /skills-lab rule and ignores /.worktrees/', () => {
+  const lines = fs.readFileSync(path.join(WORKSPACE_ROOT, '.gitignore'), 'utf8').split(/\r?\n/);
+  assert.ok(!lines.includes('/skills-lab/**/outputs/'));
+  assert.ok(lines.includes('/.worktrees/'));
+  assert.ok(lines.includes('/Artist-lab/skills-lab/**/outputs/'));
+
+  const wt = spawnSync('git', ['check-ignore', '--no-index', '.worktrees/probe'], { cwd: WORKSPACE_ROOT, encoding: 'utf8' });
+  assert.equal(wt.status, 0);
+  const newOut = spawnSync('git', ['check-ignore', '--no-index', 'Artist-lab/skills-lab/demo/outputs/a.png'], { cwd: WORKSPACE_ROOT, encoding: 'utf8' });
+  assert.equal(newOut.status, 0);
+  const oldOut = spawnSync('git', ['check-ignore', '--no-index', 'skills-lab/demo/outputs/a.png'], { cwd: WORKSPACE_ROOT, encoding: 'utf8' });
+  assert.equal(oldOut.status, 1);
+});

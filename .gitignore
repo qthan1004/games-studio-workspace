@@ -3,7 +3,6 @@ Requests/
 documents/*/
 /Artist-lab/*
 !/Artist-lab/skills-lab/
-/skills-lab/**/outputs/
 
 # Local reference material & cloned external skill catalogs
 References/
@@ -12,6 +11,7 @@ References/
 StudioVault/
 
 # Ephemeral agent scratch / runtime logs
+/.worktrees/
 .agent-runs/
 .cache/
 project.local.yaml

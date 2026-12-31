@@ -32,7 +32,7 @@ const { values } = parseArgs({
     project: { type: 'string', default: process.cwd() },
     'json-delta-max': { type: 'string', default: '200' },
     'json-delta-pct': { type: 'string', default: '30' },
-    'json-delta-rationale': { type: 'string', default: '' },
+    'json-delta-rationale': { type: 'string' },
     handoff: { type: 'string', default: '' },
     strict: { type: 'boolean', default: false },
     json: { type: 'boolean', default: false },
@@ -249,12 +249,24 @@ function countLines(text) {
 }
 
 function readRationale() {
-  let raw = values['json-delta-rationale'].trim();
+  const flagProvided = values['json-delta-rationale'] !== undefined;
+  let raw = flagProvided ? values['json-delta-rationale'].trim() : '';
+  if (flagProvided && !raw) {
+    errors.push('Invalid json_delta_rationale: empty');
+    return '';
+  }
   if (!raw && values.handoff) {
     const hPath = path.resolve(values.handoff);
     if (fs.existsSync(hPath)) {
-      const m = fs.readFileSync(hPath, 'utf8').match(/^\s*(?:[-*]\s*)?\*{0,2}json_delta_rationale\*{0,2}\s*:\s*(.+)$/im);
-      if (m && m[1].trim()) raw = m[1].trim();
+      const content = fs.readFileSync(hPath, 'utf8').replace(/\r\n/g, '\n');
+      const m = content.match(/^[ \t]*(?:[-*][ \t]*)?\*{0,2}json_delta_rationale\*{0,2}[ \t]*:[ \t]*(.*)$/im);
+      if (m) {
+        raw = m[1].trim();
+        if (!raw) {
+          errors.push('Invalid json_delta_rationale: empty');
+          return '';
+        }
+      }
     }
   }
   if (!raw) return '';
