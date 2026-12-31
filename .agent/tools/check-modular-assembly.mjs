@@ -233,7 +233,23 @@ function checkRelativeSyntax(root, name) {
 function resolveSharedRoot(graphDir) {
   let dir = graphDir;
   while (true) {
-    if (fs.existsSync(path.join(dir, 'PROJECT.md')) || fs.existsSync(path.join(dir, '.agent', 'skills'))) {
+    if (fs.existsSync(path.join(dir, 'PROJECT.md'))) {
+      return dir;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  const segments = graphDir.split(path.sep);
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const seg = segments[i].toLowerCase();
+    if ((seg === 'artist-lab' || seg === 'projects') && i + 1 < segments.length) {
+      return segments.slice(0, i + 2).join(path.sep);
+    }
+  }
+  dir = graphDir;
+  while (true) {
+    if (fs.existsSync(path.join(dir, '.agent', 'skills'))) {
       return dir;
     }
     const parent = path.dirname(dir);
@@ -263,6 +279,27 @@ function glbTriangleCount(doc) {
     }
     return count;
   };
+  if (Array.isArray(doc.scenes) && doc.scenes.length > 0) {
+    const scene = doc.scenes[doc.scene ?? 0];
+    if (scene && Array.isArray(scene.nodes)) {
+      let total = 0;
+      const visit = (idx, ancestors) => {
+        if (ancestors.has(idx)) return;
+        const node = doc.nodes?.[idx];
+        if (!node) return;
+        if (node.mesh !== undefined && doc.meshes?.[node.mesh]) {
+          total += meshTris(doc.meshes[node.mesh]);
+        }
+        if (Array.isArray(node.children) && node.children.length) {
+          const next = new Set(ancestors);
+          next.add(idx);
+          for (const child of node.children) visit(child, next);
+        }
+      };
+      for (const rootIdx of scene.nodes) visit(rootIdx, new Set());
+      return total;
+    }
+  }
   const nodesWithMesh = (doc.nodes || []).filter(n => n.mesh !== undefined && doc.meshes?.[n.mesh]);
   if (nodesWithMesh.length) {
     return nodesWithMesh.reduce((sum, n) => sum + meshTris(doc.meshes[n.mesh]), 0);
@@ -270,9 +307,9 @@ function glbTriangleCount(doc) {
   return (doc.meshes || []).reduce((sum, m) => sum + meshTris(m), 0);
 }
 
-function hasDotDirectory(base, target) {
+function hasDotSegment(base, target) {
   const rel = path.relative(base, target).replace(/\\/g, '/');
-  return rel.split('/').slice(0, -1).some(seg => seg.startsWith('.') && seg !== '.' && seg !== '..');
+  return rel.split('/').some(seg => seg.startsWith('.') && seg !== '.' && seg !== '..');
 }
 
 function localFilePath(root, name, allowedRoot = root, { forbidDotDirs = false } = {}) {
@@ -284,12 +321,12 @@ function localFilePath(root, name, allowedRoot = root, { forbidDotDirs = false }
   const outsideMsg = allowedRoot === root ? 'Path outside graph folder' : 'Path outside allowed root';
   requireValue(isWithin(allowedRoot, file), outsideMsg);
   if (forbidDotDirs) {
-    requireValue(!hasDotDirectory(allowedRoot, file), 'Path cannot resolve inside a dot-directory');
+    requireValue(!hasDotSegment(allowedRoot, file), 'Path cannot resolve inside a dot-directory or dotfile');
   }
   const real = fs.realpathSync(file);
   requireValue(isWithin(allowedRoot, real), outsideMsg);
   if (forbidDotDirs) {
-    requireValue(!hasDotDirectory(allowedRoot, real), 'Path cannot resolve inside a dot-directory');
+    requireValue(!hasDotSegment(allowedRoot, real), 'Path cannot resolve inside a dot-directory or dotfile');
   }
   requireValue(fs.statSync(real).isFile(), 'Expected a file path: ' + name);
   return real;
@@ -421,7 +458,7 @@ export function planLayers(graph, graphPath) {
   return {canvas, modules};
 }
 
-function validateGraphMetadata(root, graph) {
+function validateGraphMetadata(root, graph, { hasRuntime = false } = {}) {
   const phase = graph.phase === undefined ? 'master' : graph.phase;
   requireValue(PHASES.includes(phase), 'Invalid phase: expected master or optimize');
   if (graph.family_id !== undefined) {
@@ -478,6 +515,7 @@ function validateGraphMetadata(root, graph) {
   }
   if (phase === 'optimize' && budget_mode === 'enforce' && graph.budgets) {
     for (const key of Object.keys(graph.budgets)) {
+      if (key === 'tris' && hasRuntime) continue;
       const limit = graph.budgets[key];
       const actual = graph.metrics?.[key];
       if (actual === undefined || actual === null) {
@@ -488,7 +526,7 @@ function validateGraphMetadata(root, graph) {
       requireValue(actual <= limit, 'Budget exceeded: metrics.' + key + ' ' + actual + ' > budgets.' + key + ' ' + limit);
     }
   }
-  return { phase, budget_mode, metrics: graph.metrics };
+  return { phase, budget_mode, metrics: graph.metrics, budgets: graph.budgets };
 }
 
 function validatePartMetadata(root, part, inputsOnly) {
@@ -513,7 +551,7 @@ export function checkAssembly(graphPath, runtimePath, {inputsOnly = false} = {})
   const graph = JSON.parse(fs.readFileSync(graphPath, 'utf8'));
   requireValue(['2d','3d'].includes(graph.mode), 'Explicit mode 2d or 3d required. Legacy graph lacks production proof');
   requireValue(nonempty(graph.asset_id) && nonempty(graph.category), 'Require asset_id and category');
-  const { phase, budget_mode, metrics } = validateGraphMetadata(root, graph);
+  const { phase, budget_mode, metrics, budgets } = validateGraphMetadata(root, graph, { hasRuntime: Boolean(runtimePath) });
   const unused = uniqueIds(graph.parts, 'part_id');
   requireValue(unused.size >= 2, 'Modular assembly needs independent parts');
   uniqueIds(graph.modules, 'module_id');
@@ -569,6 +607,10 @@ export function checkAssembly(graphPath, runtimePath, {inputsOnly = false} = {})
       const tol = Math.max(2, Math.ceil(runtimeTris * 0.02));
       requireValue(Math.abs(metrics.tris - runtimeTris) <= tol,
         'metrics.tris ' + metrics.tris + ' does not match runtime GLB triangle count ' + runtimeTris);
+    }
+    if (phase === 'optimize' && budget_mode === 'enforce' && budgets?.tris !== undefined) {
+      requireValue(runtimeTris <= budgets.tris,
+        'Budget exceeded: runtime GLB tris ' + runtimeTris + ' > budgets.tris ' + budgets.tris);
     }
   }
   const metrics_status = metrics === undefined

@@ -603,6 +603,7 @@ test('validate-skills --general-purity: widened rules, escapes, links, counts, a
         'Partial allow darking-saga and osterra. <!-- purity-allow: darking-saga doc note -->',
         'Safe prose: grade is fine and Projects/<slug>/ path mention.',
         '```markdown purity-example',
+        '',
         'Inside example: Osterra and Nano Banana and skills-lab/bar',
         '```',
         '```markdown counter-example',
@@ -631,10 +632,11 @@ test('validate-skills --general-purity: widened rules, escapes, links, counts, a
     assert.ok(!entry.findings.some(f => /grade is/i.test(f.value)));
     assert.ok(!entry.findings.some(f => f.value === 'Osterra' || f.value === 'Nano Banana'));
     assert.ok(entry.findings.some(f => f.line === 13 && f.value === 'osterra'));
-    assert.ok(entry.findings.some(f => f.line === 19 && f.value === 'osterra'));
-    assert.ok(entry.findings.some(f => f.line === 22 && f.value === 'darking-saga'));
-    assert.ok(out.purityAllowed.some(a => a.line === 12 && a.value === 'darking-saga'));
-    assert.ok(out.purityAllowed.some(a => a.line === 13 && a.value === 'darking-saga'));
+    assert.ok(entry.findings.some(f => f.line === 20 && f.value === 'osterra'));
+    assert.ok(entry.findings.some(f => f.line === 23 && f.value === 'darking-saga'));
+    assert.equal(out.purityAllowed.filter(a => a.line === 12 && a.value === 'darking-saga').length, 1);
+    assert.equal(out.purityAllowed.filter(a => a.line === 13 && a.value === 'darking-saga').length, 1);
+    assert.ok(!out.purityAllowed.some(a => a.kind === 'fence' && !a.value));
 
     const projSkillsDir = path.join(ws, 'Projects', 'demo', '.agent', 'skills');
     const projGenDir = path.join(projSkillsDir, 'general', 'demo-skill');
@@ -740,12 +742,17 @@ test('check-sync P3: data JSON parse, minimal schema subset, delta threshold, ra
     assert.ok(trivOut.errors.some(e => e.includes('at least 10 non-space characters')));
     assert.equal(trivOut.concerns.length, 1);
 
-    // Rationale via flag clears CONCERNS even in --strict mode and is logged in JSON output.
+    // Rationale via flag clears CONCERNS even in --strict mode, logs JSON rationale, and emits audit warning.
     res = runNode(path.join(TOOLS_DIR, 'check-sync.mjs'), ['--project', proj, '--strict', '--json-delta-rationale', 'Bulk weapon import', '--json']);
     assert.equal(res.status, 0);
     const ratOut = JSON.parse(res.stdout);
     assert.equal(ratOut.concerns.length, 0);
     assert.ok(ratOut.jsonDeltaRationales.some(r => r.file === 'data/items.json' && r.rationale === 'Bulk weapon import'));
+    assert.ok(ratOut.warnings.some(w => w.includes('P3 override applied:') && w.includes('data/items.json') && w.includes('Bulk weapon import')));
+
+    const ratTextRes = runNode(path.join(TOOLS_DIR, 'check-sync.mjs'), ['--project', proj, '--strict', '--json-delta-rationale', 'Bulk weapon import']);
+    assert.equal(ratTextRes.status, 0);
+    assert.match(ratTextRes.stdout, /WARN: P3 override applied: data\/items\.json.*Bulk weapon import/);
 
     // Rationale via handoff file clears CONCERNS.
     const handoff = path.join(ws, 'handoff.md');
@@ -909,7 +916,7 @@ test('validate-skills --general-purity: catches FK-<n> producer packet labels ca
     const entry = out.purityFindings[0];
     assert.equal(entry.count, 2);
     assert.deepEqual(entry.terms, ['FK-2', 'fk-14']);
-    assert.ok(out.purityAllowed.some(a => a.value === 'FK-9'));
+    assert.equal(out.purityAllowed.filter(a => a.value === 'FK-9').length, 1);
   } finally {
     fs.rmSync(ws, { recursive: true, force: true });
   }

@@ -351,6 +351,7 @@ if (!headCheck.error && headCheck.status === 0) {
         if (delta > threshold) {
           if (rationale) {
             jsonDeltaRationales.push({ file: rel, delta, threshold, rationale });
+            warnings.push(`P3 override applied: ${rel} +${added}/-${deleted} (${delta} lines, threshold ${threshold}) — rationale: "${rationale}"`);
           } else {
             const msg = `CONCERNS: ${rel} line delta ${delta} (+${added}/-${deleted}) exceeds threshold ${threshold} (max=${deltaMax}, ${deltaPct}% of ${prevLines} prev lines); supply --json-delta-rationale or json_delta_rationale: in handoff`;
             concerns.push(msg);

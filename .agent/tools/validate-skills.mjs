@@ -177,9 +177,22 @@ if (values['general-purity']) {
   const parseInlineAllow = line => {
     const m = line.match(/purity-allow:\s*(.+?)(?:\s*-->|$)/i);
     if (!m) return null;
-    const am = m[1].trim().match(/^(?:"([^"]+)"|'([^']+)'|(\S+))\s+(.+)$/);
+    const rawPayload = m[1];
+    const leadWs = rawPayload.length - rawPayload.trimStart().length;
+    const trimmed = rawPayload.trim();
+    const am = trimmed.match(/^(?:"([^"]+)"|'([^']+)'|(\S+))\s+(.+)$/);
     if (!am || !am[4].trim()) return null;
-    return { term: (am[1] || am[2] || am[3]).toLowerCase(), reason: am[4].trim() };
+    const token = am[1] ?? am[2] ?? am[3];
+    const tokenOffset = am[1] !== undefined || am[2] !== undefined ? 1 : 0;
+    const colonEnd = m[0].indexOf(':') + 1;
+    const payloadStart = m.index + colonEnd + m[0].slice(colonEnd).indexOf(m[1]) + leadWs;
+    const termStart = payloadStart + tokenOffset;
+    return {
+      term: token.toLowerCase(),
+      reason: am[4].trim(),
+      termStart,
+      termEnd: termStart + token.length
+    };
   };
   for (const file of purityTargets) {
     const rel = path.relative(process.cwd(), file).replace(/\\/g, '/');
@@ -209,11 +222,12 @@ if (values['general-purity']) {
         }
       }
       if (fenceIsExample) {
-        purityAllowed.push({ file: rel, line: i + 1, kind: 'fence', value: line.trim() });
+        if (line.trim()) purityAllowed.push({ file: rel, line: i + 1, kind: 'fence', value: line.trim() });
         continue;
       }
       const allow = parseInlineAllow(line);
       for (const m of line.matchAll(leakPattern)) {
+        if (allow && m.index >= allow.termStart && m.index + m[0].length <= allow.termEnd) continue;
         if (allow && m[0].toLowerCase() === allow.term) {
           purityAllowed.push({ file: rel, line: i + 1, kind: 'term', value: m[0], reason: allow.reason });
           continue;

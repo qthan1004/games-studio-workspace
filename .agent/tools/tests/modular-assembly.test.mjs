@@ -308,7 +308,7 @@ test('FK-2: optimize phase requires master_ref, runtime GLB, runtime_sha256, and
   doc.metrics = { tris: 12, materials: 2, bones: 4, morphs: 2, draw_calls: 2 };
   doc.budgets = { tris: 10, materials: 2, bones: 4, morphs: 2, draw_calls: 2 };
   save();
-  assert.throws(() => checkAssembly(graph, runtimePath), /Budget exceeded: metrics\.tris/);
+  assert.throws(() => checkAssembly(graph, runtimePath), /Budget exceeded: runtime GLB tris 12 > budgets\.tris 10/);
   doc.budgets.tris = 12;
   doc.metrics.materials = 3;
   save();
@@ -448,6 +448,92 @@ test('FK-2: shared family generator path inside project/workspace root and null 
   for (const dotGen of ['../../../.agent/tools/gen.py', '../../.hidden/gen.py']) {
     doc.generator = dotGen;
     save();
-    assert.throws(() => checkAssembly(graph), /dot-directory/);
+    assert.throws(() => checkAssembly(graph), /dot-directory|dotfile/);
+  }
+});
+
+test('R2-01: enforce budgets.tris against actual reachable scene GLB triangles', t => {
+  const {root,graph,doc,write,save} = fixture(t);
+  const runtimePath = path.join(root, 'example.glb');
+  const singleGlb = wedge(21, 5);
+  const runtimeHash = createHash('sha256').update(singleGlb).digest('hex');
+  fs.writeFileSync(runtimePath, singleGlb);
+  write('master_graph.json', '{}');
+
+  doc.phase = 'optimize';
+  doc.master_ref = 'master_graph.json';
+  doc.runtime_sha256 = runtimeHash;
+  doc.budget_mode = 'enforce';
+  doc.metrics = { tris: 10, materials: 1, bones: 0, morphs: 0, draw_calls: 1 };
+  doc.budgets = { tris: 10, materials: 2, bones: 0, morphs: 0, draw_calls: 2 };
+  save();
+  // metrics.tris=10 is within tolerance of 12, but runtimeTris=12 exceeds budgets.tris=10.
+  assert.throws(() => checkAssembly(graph, runtimePath), /Budget exceeded: runtime GLB tris 12 > budgets\.tris 10/);
+
+  // Build GLB with scene node 0 -> child node 2 (both mesh 0 = 12 tris) + unreachable orphan node 1 (mesh 0).
+  const jsonLen = singleGlb.readUInt32LE(12);
+  const gltfDoc = JSON.parse(singleGlb.subarray(20, 20 + jsonLen).toString('utf8'));
+  const binChunk = singleGlb.subarray(20 + jsonLen);
+  gltfDoc.nodes = [{ mesh: 0, children: [2] }, { mesh: 0 }, { mesh: 0 }];
+  gltfDoc.scenes = [{ nodes: [0] }];
+  const jsonBuf = Buffer.from(JSON.stringify(gltfDoc).padEnd(Math.ceil(JSON.stringify(gltfDoc).length / 4) * 4));
+  const totalLen = 20 + jsonBuf.length + binChunk.length;
+  const header = Buffer.from(new Uint32Array([0x46546c67, 2, totalLen, jsonBuf.length, 0x4e4f534a]).buffer);
+  const sceneGlb = Buffer.concat([header, jsonBuf, binChunk]);
+  fs.writeFileSync(runtimePath, sceneGlb);
+  doc.runtime_sha256 = createHash('sha256').update(sceneGlb).digest('hex');
+  doc.metrics.tris = 24;
+  doc.budgets.tris = 24;
+  save();
+  const res = checkAssembly(graph, runtimePath);
+  assert.equal(res.runtime_tris, 24);
+  doc.metrics.tris = 22;
+  doc.budgets.tris = 22;
+  save();
+  assert.throws(() => checkAssembly(graph, runtimePath), /Budget exceeded: runtime GLB tris 24 > budgets\.tris 22/);
+});
+
+test('R2-04: Artist-lab lab root boundary, bench_05 layout, and dotfile generator rejection', t => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'artist-lab-'));
+  t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
+  const labRoot = path.join(ws, 'Artist-lab', 'Osterra-Artist-Workflow-Lab');
+  const graphDir = path.join(labRoot, '_smoke_outputs', 'bench_05_after', 'variant_a');
+  const familyGen = path.join(labRoot, 'bench_05_object_family', 'family_blade.py');
+  const labDotEnv = path.join(labRoot, '.env');
+  const wsLeak = path.join(ws, 'Projects', 'other', 'leak.py');
+  const wsDotEnv = path.join(ws, '.env');
+  for (const [p, content] of [
+    [familyGen, '# family gen\n'],
+    [labDotEnv, 'SECRET=1\n'],
+    [wsLeak, '# leak\n'],
+    [wsDotEnv, 'SECRET=2\n']
+  ]) {
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, content);
+  }
+  fs.mkdirSync(graphDir, { recursive: true });
+  const write = (name, data) => fs.writeFileSync(path.join(graphDir, name), data);
+  const parts = ['blade', 'guard'].map((role, i) => {
+    write(role + '.glb', wedge(10 + i, 2 + i));
+    return { part_id: role, role: i === 0 ? 'plate' : role, source: role + '.glb', thickness_profile: [0, 0.5, 1].map(position => ({
+      position, width_mm: 20, thickness_mm: 10 + i - position * 8, profile: 'rectangular'
+    })) };
+  });
+  const evidence = { isolated_views: ['blade.png', 'guard.png'], exploded_view: 'exploded.png', assembled_views: ['a.png', 'b.png', 'c.png', 'd.png'], native_view: 'native.png' };
+  for (const [idx, name] of Object.values(evidence).flat().entries()) write(name, image(idx + 1));
+  const graph = path.join(graphDir, 'assembly_graph.json');
+  const doc = { asset_id: 'variant_a', category: 'weapons', mode: '3d', family_id: 'blade', generator: '../../../bench_05_object_family/family_blade.py', parts, evidence, modules: [{ module_id: 'm', parts: ['blade', 'guard'] }] };
+  const save = () => write('assembly_graph.json', JSON.stringify(doc));
+  save();
+  checkAssembly(graph);
+
+  doc.generator = '../../../.env';
+  save();
+  assert.throws(() => checkAssembly(graph), /dot-directory or dotfile/);
+
+  for (const escape of ['../../../../Projects/other/leak.py', '../../../../../Projects/other/leak.py', '../../../../.env', '../../../../../.env']) {
+    doc.generator = escape;
+    save();
+    assert.throws(() => checkAssembly(graph), /outside allowed root/);
   }
 });
