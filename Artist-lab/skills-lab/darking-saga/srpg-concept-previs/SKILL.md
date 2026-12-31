@@ -21,7 +21,7 @@ description: >
 
 | Lane | Asset Scope | Stage 1 Pre-Vis Output | Stage 2 Production Track |
 |---|---|---|---|
-| **1. Characters** | `36` Playables, Humanoid Bosses/Troops, Beasts/Seraphim | `Nano Banana` (`1 -> 10..20` Face & Body turnaround, `Seinen Dark-Fantasy` + RGBA) | **Track A (3D):** `MPFB2` Base + Part-by-Part `Hunyuan3D-2mv / Meshy` -> `Blender 5.3` (`RIG-01..11`)<br>**Track B (2.5D):** Cutout/Spine 2D sprites over `2.0m` 3D grid |
+| **1. Characters** | `36` Playables, Humanoid Bosses/Troops, Beasts/Seraphim | `Nano Banana` (`1 -> 10..20` Face & Body turnaround, `Seinen Dark-Fantasy` + RGBA) | **Track A (3D):** `MPFB2` Base + Part-by-Part `Hunyuan3D-2mv / Meshy` -> `Blender 5.3` (`RIG-01..07 (7 Master Rigs)`)<br>**Track B (2.5D):** Cutout/Spine 2D sprites over `2.0m` 3D grid |
 | **2. Weapons & Relics** | `22 Subtypes` (`Grade I–V`), Shields | Orthographic `Front / Side / Top` sheet (`#E8ECEF` + RGBA) | `TRELLIS 2` / hard-surface `bpy` (`Planar Decimate`, `Grip Pivot 0,0,0`) |
 | **3. Environments** | `7 Nations` Biomes & `2.0m` Grid Kits | `38°` Isometric Moodboard + `2.0m × 2.0m` Blockout Sheet | Modular Blender `5.3` `2.0m` Kit + `Poly Haven CC0` (`1k–2k`) |
 | **4. Skill VFX & Arts** | Class Arts, `Reinhart` Chain, `36` Ultimates | `3-Phase` Frame/ms Storyboard + Carrier Mesh Callouts | `3D VFX Carrier Meshes` + `Master Rig Clip Slicing` (`7 Master Rigs`) |

@@ -8,7 +8,7 @@ description: >
   60 FPS (16.67 ms) 48-unit SRP Batcher rendering (3D FBX/GLB or 2.5D Spine), 0-GC AV Action Order Bar,
   and unscaled Hard Mode Shot-Clock (30-60s). Use when building Unity 6 scenes, presenters,
   shaders, audio buses, or timeline UI. Not for Blender mesh retopology (use blender-3d-modeler)
-  or tuning combat balance tables (use srpg-ap-utility-ai).
+  or tuning combat balance tables (archived srpg-ap-utility-ai is pre-v3.2; use Darking Saga darking-srpg-contracts).
 ---
 
 # Unity 6 URP Tactical SRPG Integration (`Project 1001`)
