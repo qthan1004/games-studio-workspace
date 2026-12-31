@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
+import { checkAssembly, failureStatus, rasterInfo, readGlb } from './check-modular-assembly.mjs';
 import {
   getProjectSlug,
   parseLexicalGuard,
@@ -62,34 +63,8 @@ const touchedList = String(values.touched || '').split(',').map(s => s.trim()).f
 const errors = [];
 const warnings = [];
 let forceNotAssessed = false;
+let checkedAssembly = false;
 
-function readPngHeader(buf) {
-  if (buf.length < 26) return { valid: false, reason: 'file too small for PNG header' };
-  const sig = buf.subarray(0, 8);
-  if (!sig.equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
-    return { valid: false, reason: 'invalid PNG signature' };
-  }
-  if (buf.subarray(12, 16).toString('ascii') !== 'IHDR') {
-    return { valid: false, reason: 'missing IHDR chunk' };
-  }
-  const width = buf.readUInt32BE(16);
-  const height = buf.readUInt32BE(20);
-  const colorType = buf.readUInt8(25);
-  return { valid: true, width, height, colorType, hasAlpha: colorType === 4 || colorType === 6 };
-}
-
-function readWebpHeader(buf) {
-  if (buf.length < 21) return { valid: false, reason: 'file too small for WebP header' };
-  if (buf.subarray(0, 4).toString('ascii') !== 'RIFF' || buf.subarray(8, 12).toString('ascii') !== 'WEBP') {
-    return { valid: false, reason: 'invalid RIFF/WEBP signature' };
-  }
-  const chunk = buf.subarray(12, 16).toString('ascii');
-  if (chunk === 'VP8X') {
-    const flags = buf.readUInt8(20);
-    return { valid: true, chunk, hasAlpha: (flags & 0x10) !== 0 };
-  }
-  return { valid: true, chunk, hasAlpha: chunk === 'VP8L' };
-}
 
 function walkFiles(dir, acc = []) {
   if (!fs.existsSync(dir)) return acc;
@@ -251,7 +226,16 @@ if (role === 'level') {
 
 if (role === 'art-audio') {
   const leakExts = new Set(['.psd', '.blend', '.kra', '.xcf', '.ai']);
-  for (const dirName of ['assets', 'public/assets', 'Content']) {
+  const runtimeRoots = new Set(['assets', 'public/assets', 'Content']);
+  const projectFile = path.join(projectRoot, 'PROJECT.md');
+  if (fs.existsSync(projectFile)) {
+    const configured = fs.readFileSync(projectFile, 'utf8').match(/^\s*asset_root:\s*["']?([^"'\r\n#]+)/m);
+    if (configured) {
+      const root = path.relative(projectRoot, path.resolve(projectRoot, configured[1].trim())).replace(/\\/g, '/');
+      if (root && !root.startsWith('..') && !path.isAbsolute(root)) runtimeRoots.add(root);
+    }
+  }
+  for (const dirName of runtimeRoots) {
     const dirPath = path.join(projectRoot, dirName);
     for (const file of walkFiles(dirPath)) {
       const ext = path.extname(file).toLowerCase();
@@ -260,32 +244,98 @@ if (role === 'art-audio') {
       }
     }
   }
-  for (const rel of touchedList.filter(r => /\.(png|webp)$/i.test(r))) {
-    const full = path.join(projectRoot, rel);
-    if (!fs.existsSync(full)) {
-      errors.push(`Touched raster asset missing: ${rel}`);
+  if (!touchedList.length && (values['require-alpha'] || /\.(png|webp|glb|vrm)\b|assembly_graph\.json/i.test(handoffText))) {
+    forceNotAssessed = true;
+    errors.push('NOT_ASSESSED: supply --touched for asset evidence.');
+  }
+  const graphs = new Map();
+  for (const rel of touchedList) {
+    const file = path.resolve(projectRoot, rel);
+    const relative = path.relative(projectRoot, file).replace(/\\/g, '/');
+    if (relative.startsWith('../') || path.isAbsolute(relative) || !fs.statSync(file, {throwIfNoEntry:false})?.isFile()) {
+      errors.push('Missing or out-of-project touched file: ' + rel);
       continue;
     }
-    const buf = fs.readFileSync(full);
-    const info = rel.toLowerCase().endsWith('.png') ? readPngHeader(buf) : readWebpHeader(buf);
-    if (!info.valid) {
-      errors.push(`Invalid raster header in ${rel}: ${info.reason}`);
-    } else if (values['require-alpha'] && !info.hasAlpha) {
-      errors.push(`Missing required alpha channel in ${rel}`);
+    try {
+      if (/\.glb$/i.test(file)) {
+        readGlb(fs.readFileSync(file));
+        for (const root of runtimeRoots) {
+          if (!relative.startsWith(root + '/')) continue;
+          const segments = relative.slice(root.length + 1).split('/');
+          if (segments.length !== 3) continue;
+          const [category, id, name] = segments;
+          const graph = path.join(projectRoot, 'assets_source', category, id, 'assembly_graph.json');
+          if (fs.existsSync(graph) || (name === id + '.glb' && /^(weapons|armor|props|characters)$/i.test(category))) {
+            graphs.set(graph, file);
+          }
+        }
+      }
+      if (/\.(png|webp)$/i.test(file)) {
+        const info = rasterInfo(fs.readFileSync(file), file);
+        if (values['require-alpha'] && !info.hasAlpha) errors.push('Missing required alpha channel in ' + rel);
+      }
+      if (path.basename(file) === 'assembly_graph.json' && !graphs.has(file)) graphs.set(file, undefined);
+      const source = relative.match(/^assets_source\/([^/]+)\/([^/]+)\/.+\.(glb|png|webp)$/i);
+      if (source) {
+        const graph = path.join(projectRoot, 'assets_source', source[1], source[2], 'assembly_graph.json');
+        if (fs.existsSync(graph) && !graphs.has(graph)) graphs.set(graph, undefined);
+      }
+    } catch (error) {
+      errors.push(rel + ': ' + error.message);
+    }
+  }
+  for (const [graph, runtime] of graphs) {
+    checkedAssembly = true;
+    try {
+      checkAssembly(graph, runtime);
+    } catch (error) {
+      if (failureStatus(error) === 'NOT_ASSESSED') forceNotAssessed = true;
+      errors.push(path.relative(projectRoot, graph) + ': ' + error.message);
     }
   }
 }
 
 if (role === 'architect') {
-  const checkSyncPath = path.join(import.meta.dirname, 'check-sync.mjs');
-  const res = spawnSync(process.execPath, [checkSyncPath, '--project', projectRoot, '--json'], { encoding: 'utf8' });
-  if (res.error || res.status !== 0) {
-    let detail = res.stderr || res.stdout || 'check-sync failed';
+  const wsRoot = resolveWorkspace();
+  const relFromWs = path.relative(wsRoot, projectRoot).replace(/\\/g, '/');
+  const underProjects = /^projects(?:\/|$)/i.test(relFromWs) || /[\/\\]Projects[\/\\]/i.test(projectRoot);
+  const isStudioWorkspace = !underProjects &&
+    !fs.existsSync(path.join(projectRoot, 'PROJECT.md')) &&
+    fs.existsSync(path.join(projectRoot, '.agent', 'PREFLIGHT.md')) &&
+    fs.existsSync(path.join(projectRoot, '.agent', 'skills', 'general')) &&
+    fs.existsSync(path.join(projectRoot, '.agent', 'skills', 'roles'));
+  if (isStudioWorkspace) {
+    warnings.push('check-sync: NOT_ASSESSED (studio workspace)');
+    const validateSkillsPath = path.join(import.meta.dirname, 'validate-skills.mjs');
+    const skillsRoot = path.join(projectRoot, '.agent', 'skills');
+    const res = spawnSync(process.execPath, [validateSkillsPath, '--root', skillsRoot, '--strict', '--general-purity', '--json'], {
+      cwd: projectRoot,
+      encoding: 'utf8'
+    });
+    if (res.error || res.status !== 0) {
+      let detail = res.stderr || res.stdout || 'validate-skills failed';
+      try {
+        const parsed = JSON.parse(res.stdout);
+        if (Array.isArray(parsed.errors) && parsed.errors.length) detail = parsed.errors.join('; ');
+      } catch { /* ignore non-JSON fallback */ }
+      errors.push(`Architect validate-skills failed: ${detail}`);
+    }
+  } else {
+    const checkSyncPath = path.join(import.meta.dirname, 'check-sync.mjs');
+    const res = spawnSync(process.execPath, [checkSyncPath, '--project', projectRoot, '--json'], { encoding: 'utf8' });
+    let parsed = null;
     try {
-      const parsed = JSON.parse(res.stdout);
-      if (Array.isArray(parsed.errors) && parsed.errors.length) detail = parsed.errors.join('; ');
+      parsed = JSON.parse(res.stdout);
     } catch { /* ignore non-JSON fallback */ }
-    errors.push(`Architect sync check failed: ${detail}`);
+    if (parsed && Array.isArray(parsed.warnings)) {
+      for (const w of parsed.warnings) warnings.push(w);
+    }
+    if (res.error || res.status !== 0) {
+      const detail = (parsed && Array.isArray(parsed.errors) && parsed.errors.length)
+        ? parsed.errors.join('; ')
+        : (res.stderr || res.stdout || 'check-sync failed');
+      errors.push(`Architect sync check failed: ${detail}`);
+    }
   }
 }
 
@@ -353,6 +403,7 @@ const result = {
   projectSlug: slug,
   iteration,
   status: finalStatus,
+  ...(checkedAssembly ? {structuralOnly:true, visualReview:'NOT_ASSESSED'} : {}),
   andonRecommended,
   errors,
   warnings
@@ -363,6 +414,7 @@ if (values.json) {
 } else {
   for (const e of errors) process.stdout.write(`ERROR: ${e}\n`);
   for (const w of warnings) process.stdout.write(`WARN: ${w}\n`);
+  if (checkedAssembly) process.stdout.write('Assembly structural checks only. Visual review NOT_ASSESSED.\n');
   if (andonRecommended) process.stdout.write('ANDON: iteration >= 3 failed; escalate blocker to Producer.\n');
   process.stdout.write(`dept-gate [${role}] iter ${iteration}: ${finalStatus} (${errors.length} error(s), ${warnings.length} warning(s))\n`);
 }

@@ -1,68 +1,122 @@
 ---
 name: modular-asset-assembly
-version: "1.0.0"
-released: "2026-12-25"
-description: Tool-agnostic Bottom-Up modular asset assembly workflow (Layer 0 Tokens -> Tier 0 Icon/Graph -> Tier 1 Atomic Parts -> Tier 2 Modules -> Tier 3 Consolidated 2D/3D) with canonical assets_source layout, assembly_graph.json schema, and 1-slice Lookdev gate.
+version: "2.1.0"
+released: "2026-12-31"
+description: Two-phase (Master -> Optimize) workflow to plan, generate, fit, check, replay, and verify independent modular assets and parameterized Object Families with extension graph fields, semantic custom properties, and blind A/B + non-regression gates.
 ---
 
-# Workflow: Bottom-Up Modular Asset Assembly (`2D -> 3D`)
+# Bottom-Up Modular Asset Assembly (`Master -> Optimize`)
 
-Used by [`general/modular-asset-gen`](../skills/general/modular-asset-gen/SKILL.md), [`general/design-system`](../skills/general/design-system/SKILL.md), and [`roles/art-audio`](../skills/roles/art-audio/SKILL.md) to produce weapons, armor, props, and characters without retroactive splitting or runtime draw-call bloat.
+Principles live in [modular-asset-gen](../skills/general/modular-asset-gen/SKILL.md), tokens in [design-system](../skills/general/design-system/SKILL.md), and approval/handoff gates in [art-audio](../skills/roles/art-audio/SKILL.md). Prove one representative family member end-to-end before batching.
 
-## Canonical Source vs. Runtime Layout
+## 1. Pipeline Phases
 
-Keep editable multi-part sources strictly inside `assets_source/` and export only consolidated runtime deliverables + manifest entries to `<asset_root>/`:
+| Phase | Purpose | Gate & Metrics |
+|---|---|---|
+| `phase: master` | Build full-quality Master without performance caps | Quality only (concept match, local sections, assembly/fit, blind A/B judge, non-regression). `tris`, `materials`, `bones`, `morphs`, `draw_calls` are **measured and reported**, never gated (`budget_mode: "report"` or `"off"`). |
+| `phase: optimize` | Derive runtime asset **only** from accepted `master_ref` | Retopo, bake (`Normal`/`AO`/`Curvature`), LOD, atlas, rig weights, facial runtime choice (UV-offset atlas vs small blendshape whitelist by measurement). Caps from engine measurements in `registry.yaml` (`budget_mode: "enforce"`; `<= 1–2` draw calls/consolidated asset default target). |
 
-```text
-assets_source/<category>/<asset_id>/
-├── icon/                   # Tier 0: approved icon seed or A-pose mannequin
-├── assembly_graph.json     # Tier 0: Material BOM, bbox_norm, z_index, sockets
-├── 2d/
-│   ├── parts/              # Tier 1: single-material parts (keyed RGBA, 15-30px bleed)
-│   ├── modules/            # Tier 2: composited functional modules + 0/90/180/45 plates
-│   └── assembled/          # Tier 3: layered 2D master composite
-└── 3d/
-    ├── parts/              # Tier 1: watertight raw part meshes
-    ├── modules/            # Tier 2: Mirror X/Y + Limited Dissolve + Lookdev renders
-    └── assembled/          # Tier 3: working rig/socket blend/source before runtime bake
+Lock early structure in `phase: master`: deformation topology flow + face loops, bone/socket names + axes/scale, face UV layout supporting both UV-offset and blendshape options, material slot/mask scheme, and functional part split.
 
-<asset_root>/<category>/<asset_id>/
-├── <asset_id>.glb          # Runtime baked export (<= 1-2 draw calls: Opaque + Emissive/Alpha)
-└── <asset_id>_ui.webp      # Optional runtime 2D portrait/icon (clean RGBA alpha)
-```
+## 2. Plan & Isolate Parts
 
-Register every exported runtime asset in `<asset_root>/asset-manifest.json` with `source`, `license`, `token_ids`, and `draw_calls`.
+Store `assembly_graph.json`, `icon/`, `2d/` or `3d/` (each with `parts/`, `modules/`, `assembled/`), and `proof/` in `assets_source/<category>/<asset_id>/`. Keep editable masters here; export only runtime assets and manifest entries to `<asset_root>/`.
 
-## `assembly_graph.json` Contract Schema (Project-Agnostic)
+Use a whole reference strictly for scale, camera, landmarks, and style. Draw an exploded plan first. For each part record function, local axes, silhouette, section changes, hidden contacts, attachment, motion envelope, and token regions. Author each part alone with neighboring geometry excluded; reject cut-up paintings, sliced full meshes, or union outlines split only by color/mask. Retain prompts, generator scripts, source revisions, and construction history.
+
+## 3. Define `assembly_graph.json` (Extension Fields)
+
+All paths are relative to the graph. Extension fields below are optional unless stated, keeping older graphs backward compatible.
 
 ```json
 {
-  "asset_id": "wpn_iron_longsword_01",
-  "category": "weapons",
+  "asset_id": "vessel_01",
+  "category": "props",
+  "mode": "3d",
+  "phase": "master",
+  "family_id": "lidded_vessel",
+  "generator": "3d/generators/family_vessel.py",
+  "params": { "belly_width_mm": 110, "height_mm": 180 },
+  "support": {
+    "surface": "table_top",
+    "pivot": "bottom_center",
+    "contact_tolerance_mm": 2
+  },
+  "budget_mode": "report",
+  "metrics": { "tris": 0, "materials": 0, "bones": 0, "morphs": 0, "draw_calls": 0 },
   "parts": [
     {
-      "part_id": "part_blade_core",
-      "token_id": "ip_base_tokens.grades.g1.metal_primary",
-      "channel_role": "G",
-      "z_index": 10,
-      "bbox_norm": [0.42, 0.05, 0.16, 0.65],
-      "bleed_px": 24
+      "part_id": "body",
+      "role": "vessel",
+      "construction_tier": "C0",
+      "inferred": false,
+      "evidence_refs": ["icon/ref_front.png"],
+      "source": "3d/parts/body.glb",
+      "token_id": "ip_base_tokens.ceramic",
+      "thickness_profile": [
+        {"position": 0, "width_mm": 60, "thickness_mm": 60, "profile": "round foot"},
+        {"position": 0.5, "width_mm": 110, "thickness_mm": 100, "profile": "oval belly"},
+        {"position": 1, "width_mm": 80, "thickness_mm": 80, "profile": "round rim"}
+      ]
+    },
+    {
+      "part_id": "lid",
+      "role": "cover",
+      "construction_tier": "C1",
+      "inferred": true,
+      "evidence_refs": ["icon/ref_front.png"],
+      "source": "3d/parts/lid.glb",
+      "token_id": "ip_base_tokens.ceramic",
+      "thickness_profile": [
+        {"position": 0, "width_mm": 84, "thickness_mm": 84, "profile": "round seat"},
+        {"position": 0.5, "width_mm": 60, "thickness_mm": 60, "profile": "dome"},
+        {"position": 1, "width_mm": 18, "thickness_mm": 18, "profile": "knob"}
+      ]
     }
   ],
-  "modules": [
-    { "module_id": "mod_head", "parts": ["part_blade_core"], "socket": "socket_hand_r" }
-  ],
-  "sockets": [
-    { "socket_id": "socket_hand_r", "bone": "Hand_R", "anchor_norm": [0.5, 0.72] }
-  ]
+  "modules": [{ "module_id": "vessel", "parts": ["body", "lid"], "socket": "rim" }],
+  "sockets": [{ "socket_id": "rim", "parent": "body", "child": "lid" }],
+  "evidence": {
+    "isolated_views": ["proof/body.png", "proof/lid.png"],
+    "exploded_view": "proof/exploded.png",
+    "assembled_views": ["proof/front.png", "proof/side.png", "proof/back.png", "proof/three_quarter.png"],
+    "native_view": "proof/game.png"
+  }
 }
 ```
 
-## Step-by-Step Execution Checklist
+- **Asset-level fields:** `phase` (`"master"` | `"optimize"`, default `"master"`); `family_id`, `generator` (graph-relative path), `params` (instance parameters; `family_id` **required** when `params` present); `support` (`surface`: `"ground"|"table_top"|"wall_mount"|"hand_socket"|"floating_socket"|"none"`, `pivot`: `"bottom_center"|"grip_origin"|"socket_origin"|"custom"`, `contact_tolerance_mm` default `2`, `exception_reason` **required** when `surface` is `"floating_socket"` or `"none"` — pivot and `2 mm` snap are studio rules); `budget_mode` (`"off"|"report"|"enforce"`, default `"report"`, `"enforce"` **only** when `phase == "optimize"`); `metrics` (`tris`, `materials`, `bones`, `morphs`, `draw_calls`, report-only in master); `master_ref` (graph-relative path, **required** when `phase == "optimize"`). Runtime GLB (`runtime_sha256`, `--runtime`) is required **only** when `phase == "optimize"`.
+- **Part-level fields:** At least two independent parts with unique `part_id` / `module_id` (instance repeated identical 3D hardware once). Assign every part to exactly one module. Optional: `construction_tier` (`"C0"` procedural recipe | `"C1"` fitted instance | `"C2"` part-by-part — never `L0/L1/L2`), `inferred` (boolean for unseen geometry), `evidence_refs` (graph-relative paths). Preserve `channel_role`, `z_index`, `bbox_norm`, `bleed_px`, `anchor_norm`, and bone bindings where used.
+- **Mode `2d`:** Set positive integer `canonical_canvas: [width, height]` and nonnegative integer `offset_px` (default `[0, 0]`); keep content inside canvas, ordered back-to-front by module/part or unique non-interleaving `z_index`. Require visible pixels plus transparency on each source.
+- **Mode `3d`:** Supply a standalone local GLB per part (identity transforms, metres, `X` width, `Y` root-to-tip, `Z` depth). Sample at least root (`0`), middle, and tip (`1`) in increasing `Y` order in mm; supply `constant_section_reason` when depth varies `<= 2%` of max depth. Declared extents must match triangle intersections within `max(2%, 0.05 mm)`. Preserve **semantic custom properties** on 3D objects across GLB export and fresh reopen: `family_id`, `instance_id`, `part_id`, `construction_tier`, `inferred`, `support_surface`, `pivot`.
+- **Optional `edge` validation:** Validate `edge` (`left`, `right`, or `both`) **only when `edge` is declared** (any role). Measure depth at `5%` and/or `95%` of interior section width; default `edge_max_ratio` is `0.5` (override strictly between `0` and `1` with `edge_ratio_reason`). Project skills may impose stricter role-based `edge` requirements.
 
-1. **Step 0 — Layer 0 Token Lock (`data/design-tokens.json`):** Verify every planned `token_id` exists in `ip_base_tokens` or `project_override_tokens` and confirm `Channel R` (faction) stays isolated from `Channel G/B` (grade material/trim).
-2. **Step 1 — Tier-0 Blueprint & Solo-Dev Cap Check:** Lock `icon/` seed or A-pose mannequin and author `assembly_graph.json`. Confirm splits occur only at material changes, layer occlusions, or bone joints (`3-6` parts -> `2-3` modules for weapons/props; `8-14` parts -> `4-6` modules for characters/armor).
-3. **Step 2 — Tier-1 Single-Material Part Gen & `Alpha + CIELAB` Harness:** Generate each part on a high-contrast keyable backdrop (never near-black for dark metals), enforce closed ink outlines + `15-30px` hidden overlap bleed, keep emissive cores standalone, and verify clean `RGBA` alpha + `CIELAB ΔE / HSV` match against its `token_id`.
-4. **Step 3 — Tier-2 Module Composite & `4`-Angle Lookdev:** Assemble Tier-1 parts into reusable modules (`2d/modules/`), generate reference-anchored multi-angle plates (`0°/90°/180°/45°`), and run a `4`-angle Lookdev check for silhouette and seam integrity.
-5. **Step 4 — Tier-3 3D Symmetry, Hard/Soft Socket Rigging & `<= 1-2` Material Bake:** Model simple straight shafts/cylinders directly in 3D; clean symmetric meshes via `1/2-1/4` modeling + `Mirror (X/Y)` + `Limited Dissolve (3°-5°)` + `Mark Sharp` + `Weighted Normal`. Pair `CC0` humanoid + `6-8` soft archetype bodies (`3` joint loops) with rigid bone-socket props, then bake/atlas runtime `.glb` to `<= 1-2` draw calls (`Opaque` + `Emissive/Alpha`) into `<asset_root>/`.
-6. **Step 5 — Single-Slice Proof Before Batch:** Complete Steps 0–4 on **`1` representative slice** (`Part -> Module -> Assembled -> Lookdev -> Runtime Bake`) and pass `dept-gate.mjs --role art-audio --require-alpha` before producing remaining batch variants.
+### 2D assembly replay
+
+1. Register a deterministic compositor in your project or lab skill (emits `modules/<module_id>.png`, `assembled.png`, and `provenance.json`, and supports `--verify`).
+2. Build into a fresh graph-relative directory: `node <compositor> --graph <asset-dir>/assembly_graph.json --out-dir <asset-dir>/build-01`. Point `evidence.assembled_views` at `build-01/assembled.png`.
+3. Before submission, repeat with `--verify` on the same graph and output directory; require exit code `0` and `verified: true`. Record the command, `provenance.json` path, and replay result in the handoff. Source or layout edits require a fresh build and replay.
+4. Replay proves byte reproducibility only; the graph checker outputs `structuralOnly: true` and `visualReview: "NOT_ASSESSED"`, so record a separate visual verdict.
+
+## 4. General Family Construction Guidelines
+
+| Asset Category | Independent Construction & Inspection |
+|---|---|
+| Parameterized hard-surface family (`C0` / `C1`) | Generate repeatable variants from one `generator` script + `params`; declare support surface, pivot, and mating tolerances (`<= 2 mm` snap unless justified). |
+| Hollow shells, containers & armor plates | Shape each shell around its wearer or contents; separate outer depth from wall gauge; verify rolled rims, hinges, inner clearance, and strap routing. |
+| Articulated mechanisms & handheld implements | Build functional sub-parts (frame, grip/handle, working head, moving levers) separately; check socket alignment, travel clearance, local bevels, and tapers. |
+| Characters & organic forms | Use anatomical/species landmarks and continuous deforming skin; fit hair, garment panels, shells, or harnesses separately and test bending, twist, and contact on the real rig. |
+
+Refuse uniform inflation, global thickness multipliers, and projected slabs for complex parts. Measure curved pieces in local frames as well as exported axes.
+
+## 5. Assemble, Review & Verify
+
+1. Run `node .agent/tools/check-modular-assembly.mjs --graph <path> --inputs-only` before assembly. Inspect isolated sources, assemble modules, explode them, remove and reinstall each part, and verify hidden surfaces, clearance, sockets, and silhouette.
+2. Save calibrated front, side, back, and three-quarter renders (matching projection, yaw, pitch, scale, framing, light). Review neutral clay first, then final shading with emission off and on, plus native gameplay view.
+3. Run `node .agent/tools/check-modular-assembly.mjs --graph <path>`. For `phase: optimize` 3D exports, set `runtime_sha256` to the lowercase digest of `<asset_id>.glb` and pass `--runtime <path.glb>`.
+4. **Fresh GLB reopen check:** Reopen the exported GLB in a clean DCC/viewer session and confirm material colors, reported `tris`, semantic custom properties, UVs, normals, seams, and motion.
+5. **Review gates (`dept-gate <= 3x`):**
+   - **Blind A/B judge:** Render candidate vs parent with locked cameras and exposure; show each pair in **both orders** plus identical-image control pairs; accept only **order-consistent wins**.
+   - **Non-regression:** Audit finding counts (floating parts, crossing shells, UV overlap, non-manifold edges) must be `<=` parent; declared physical-validity fixes may persist unless the visual judge rejects.
+   - **Loop cap:** Iterate revisions up to `dept-gate <= 3x`, then escalate via Andon if unresolved.
+6. Register source, license, AI disclosure, phase, and token IDs in `<asset_root>/asset-manifest.json`; run the [art-audio](../skills/roles/art-audio/SKILL.md) gate. Any missing required evidence yields `NOT_ASSESSED` and holds the batch.

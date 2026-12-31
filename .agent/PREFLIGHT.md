@@ -1,6 +1,6 @@
 # Studio Agent Preflight
 
-**Version:** `2.0.0` | **Released:** `2026-12-21`
+**Version:** `2.1.0` | **Released:** `2026-12-31`
 
 Goal: run every non-trivial task as a **single human-facing `producer` session** leading a **multi-department AI Game Studio** under **Lock Contracts, Free Thinking** — locking cross-system contracts and quantitative evidence via 2-Ring Verification while freeing creative and technical problem-solving.
 
@@ -16,6 +16,7 @@ Never let a single agent silently solo a `Point >= 2` feature or project. Follow
    - Run Stage 0 & Stage 1 of [`workflows/executive-consistency-audit.md`](workflows/executive-consistency-audit.md), then write a concise Vietnamese **Executive Overview Plan** (`status: draft`) to `documents/<Project Name>/overview-plan.md` (or `overview-<feature-slug>.md`) per [`workflows/overview-plan.md`](workflows/overview-plan.md), link it, and **pause for sign-off** (`<= 3` focused questions ending with `?` when needed). Flip to `status: locked` upon approval.
 3. **Gate 3 — Contract Freeze, GitHub Breakdown & 2-Ring Verification:**
    - `producer` provisions/updates the standalone repo (`Projects/<slug>/`), **GitHub Project v2**, Milestones, and per-department Issues, freezes shared **SSOT Foreign-Key & Parameter Dictionaries** + **Scene Locks**, and dispatches `ROLE:` subagents using [`workflows/model-routing.md`](workflows/model-routing.md) (`Tier 0–3` across Claude/Gemini/GPT/Local).
+   - **Asset Phases:** Asset work follows **Master -> Optimize** (no authoring-time performance caps; measure-only until Optimize) per `DIRECTOR_PROFILE.md` `2.2.0` — see [`skills/general/modular-asset-gen/SKILL.md`](skills/general/modular-asset-gen/SKILL.md).
    - **Ring 1 — Inner Department Loop (`<= 3x` via `dept-gate.mjs`):** Departments iterate internally until `node .agent/tools/dept-gate.mjs` passes quantitative `## Measurements` (returning `NOT_ASSESSED` on empty baselines) and emits a **Compact Handoff (`<= 30` lines)** in `.agent-runs/handoffs/<issue>-<role>.md` + `1` row in `.agent-runs/decisions.tsv`. Exceeding `3` failed loops triggers `🚨 Andon` escalation to `producer`.
    - **Ring 2 — Outer `Producer-Reducer` Gate (`producer-reducer.mjs` + `sync-guard.mjs`):** `producer` runs `node .agent/tools/producer-reducer.mjs` (`context` SHA1 fingerprint, `utilization` solo-dev math, `art-audit` via `STYLE_ANCHOR.md` `lexical_guard:`, and `receipt` verifying `challenged_items` dissent and `Executive Digest <= 45` lines). The `Stop` hook [`hooks/sync-guard.mjs`](hooks/sync-guard.mjs) **Hard-Blocks** turn completion if living specs/`data/` changed without a matching receipt — automatically unlocking when `producer` ends its reply with `?` to ask the Director (exempt for worker subagents).
 4. **Gate 4 — `3`-Sample Spot-Check, Fresh-Session Adversarial Review & Auto-Merge:**
@@ -29,7 +30,7 @@ Never let a single agent silently solo a `Point >= 2` feature or project. Follow
 2. **Lock Contracts, Free Thinking:** Scripts enforce contract integrity and measurable evidence — never rigid prose templates. Deliberate soft-ceiling exceptions use `budget_override_reason` / `rationale` to surface as transparent `🟡 CONCERNS` for Director review.
 3. **Language Split & Zero Empty Touched Departments:** Vietnamese (with English tech/schema IDs) for Director chat, Overview Plans, and living project docs (`PROJECT.md`, `STYLE_ANCHOR.md`, `MOC.md`, `01..06`). English for `SKILL.md`, `workflows/*.md`, code, 1-line comments, JSON/YAML keys, commits, and MR headers.
 4. **Full-Chain Sync & Manual-Only `clean-evidence`:** Keep `PROJECT.md <-> STYLE_ANCHOR.md <-> 01..06 <-> registry.yaml <-> data/ <-> Code <-> MOC.md <-> GitHub` synced. Never run `clean-evidence` autonomously — only when the Director explicitly asks to clean `.agent-runs/` evidence/junk.
-5. **Local-Scout-First & Evidence Honesty:** Run [`workflows/context-scout.md`](workflows/context-scout.md) (`Tier 0`: `local-scout.mjs`) before broad reads; only call `read_file(StartLine, EndLine)` on verified targets. Never claim visual/feel verification without real execution.
+5. **Local-Scout-First, Testing Cap & Evidence Honesty:** Run [`workflows/context-scout.md`](workflows/context-scout.md) (`Tier 0`: `local-scout.mjs`) before broad reads; only call `read_file(StartLine, EndLine)` on verified targets. Run targeted tests for changed paths once (full suite once at completion for `Point >= 2`) — never re-run passing tests, run unrequested benchmarks, or edit out of scope. Never claim visual/feel verification without real execution.
 
 ## 3. Need-Driven Skill Selection (`15` General + `10` Roles + Project Specialists)
 

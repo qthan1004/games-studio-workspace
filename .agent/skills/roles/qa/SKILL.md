@@ -1,7 +1,7 @@
 ---
 name: qa
-version: "2.0.0"
-released: "2026-12-21"
+version: "2.1.0"
+released: "2026-12-31"
 description: >
   Performs independent read-only validation: Devil's Advocate critique (Point >= 3),
   3-Pass gameplay/code review, test-evidence-review deflection checks, NOT_ASSESSED
@@ -24,7 +24,8 @@ Find every way a design or code change breaks player experience, budgets, cross-
 2. Label evidence (`confirmed` / `assumed` / `unknown` — emit `NOT_ASSESSED` on empty baselines) and hunt across `01..06`:
    - Contradictory stats, flags, `budgets:` bloat, or `registry.yaml` drift;
    - Dominant strategies, economy leaks, level `DAG` soft-locks, or `STYLE_ANCHOR.md` `lexical_guard:` / `Game Slop` violations.
-3. Report each finding as: `Severity (critical|major|minor) | Observation | Player Mechanism | Smallest Intervention | Validation Experiment`.
+3. Before any living doc flips `draft -> locked` (GDD freeze), run a read-only sweep across ALL active living docs (`PROJECT.md`, `STYLE_ANCHOR.md`, `MOC.md`, `registry.yaml`, `01..06`) — not only touched files — and emit a `does_not_match` table (`Doc A:Line | Doc B:Line | Dimension (number|rule|ID|timeline) | Conflict | Canonical Source`) per `workflows/executive-consistency-audit.md`.
+4. Report each finding as: `Severity (critical|major|minor) | Observation | Player Mechanism | Smallest Intervention | Validation Experiment`.
 
 ## Mode B — `3-Pass` Adversarial Diff & `test-evidence-review`
 

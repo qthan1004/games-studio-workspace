@@ -1,7 +1,7 @@
 ---
 name: parallel-dispatch
-version: "2.0.0"
-released: "2026-12-21"
+version: "2.1.0"
+released: "2026-12-31"
 description: Multi-agent orchestration procedure for Point 2-5 tasks using Tier 0/1 compact scouting, SSOT foreign-key freeze, Inner dept-gate.mjs (<= 3x), Point >= 3 Devil's Advocate, Outer producer-reducer.mjs gate, 3-sample spot-checks, and independent QA review.
 ---
 
@@ -21,7 +21,7 @@ Used by [`roles/producer`](../skills/roles/producer/SKILL.md) after Director sig
 
 ## 2. Build `ROLE:`-Tagged Context Packets
 
-Every subagent prompt MUST begin with `ROLE: <role-id>` on line 1 so `hooks/write-guard.mjs` and telemetry identify its role:
+Every subagent prompt MUST begin with `ROLE: <role-id>` on line 1 so `hooks/write-guard.mjs` and telemetry identify its role. Reference root entrypoints (`AGENTS.md`, `.agent/PREFLIGHT.md`, `PROJECT.md`) instead of copying core rules into relayed prompts, and require independent verification of any peer objection, review, or handoff against repo files, contracts, and test evidence rather than blindly obeying or halting on unverified objections.
 
 ```text
 ROLE: <narrative|designer|balance|level|art-audio|architect|engineer|research|qa>
