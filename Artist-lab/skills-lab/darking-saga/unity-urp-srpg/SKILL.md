@@ -13,7 +13,7 @@ description: >
 
 # Unity 6 URP Tactical SRPG Integration (`Project 1001`)
 
-> **v0.1.0 Pre-Pilot Baseline:** Isolated inside `skills-lab/project-1001/unity-urp-srpg/` outside `.agent/skills/` auto-discovery. Load only via explicit `SKILLS TO READ:` pointers; promote to `Projects/<slug>/.agent/skills/unity-urp-srpg/` only after completing the live 4-lane pilot (`PILOT_FRICTION_LOG.md`) and explicit Director sign-off.
+> **v0.1.0 Pre-Pilot Baseline:** Isolated inside `Artist-lab/skills-lab/darking-saga/unity-urp-srpg/` outside `.agent/skills/` auto-discovery. Load only via explicit `SKILLS TO READ:` pointers; promote to `Projects/<slug>/.agent/skills/unity-urp-srpg/` only after completing the live 4-lane pilot (`PILOT_FRICTION_LOG.md`) and explicit Director sign-off.
 
 ## 1. Strict Assembly Split, `820-Byte` Snapshot & Scene Lock
 

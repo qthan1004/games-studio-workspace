@@ -13,7 +13,7 @@ description: >
 
 # SRPG Stage-1 Concept & Pre-Visualization (`Osterra Chronicles: Darking Saga`)
 
-> **Experimental Lab Status (`v0.6.0`):** Isolated inside [`../README.md`](../README.md) (`skills-lab/darking-saga/`) and **never loaded by default**. Route here only for Stage 1 blueprinting (`designer`, `art-audio`, `level`), compile briefs deterministically via [scripts/build-concept-brief.mjs](scripts/build-concept-brief.mjs) + [references/character-visual-taxonomy.json](references/character-visual-taxonomy.json), and lock `Gothic MToon 60-30-10` value blocks before Stage 2 production.
+> **Experimental Lab Status (`v0.6.0`):** Isolated inside [`../README.md`](../README.md) (`Artist-lab/skills-lab/darking-saga/`) and **never loaded by default**. Route here only for Stage 1 blueprinting (`designer`, `art-audio`, `level`), compile briefs deterministically via [scripts/build-concept-brief.mjs](scripts/build-concept-brief.mjs) + [references/character-visual-taxonomy.json](references/character-visual-taxonomy.json), and lock `Gothic MToon 60-30-10` value blocks before Stage 2 production.
 
 ## Hard Tool Routing Matrix (Zero VTuber / Moe Drift)
 
@@ -69,9 +69,9 @@ Follow the [assembly graph](../../../.agent/workflows/modular-asset-assembly.md)
 
 - **Single Source of Truth (`5-Axis Taxonomy` + `60-30-10` Palettes):** Query character view budgets and step-locked briefs from [references/character-visual-taxonomy.json](references/character-visual-taxonomy.json) before invoking `image-generator`:
   ```bash
-  node skills-lab/darking-saga/srpg-concept-previs/scripts/build-concept-brief.mjs --validate
-  node skills-lab/darking-saga/srpg-concept-previs/scripts/build-concept-brief.mjs --list
-  node skills-lab/darking-saga/srpg-concept-previs/scripts/build-concept-brief.mjs --id char_13_richard_reinhart --step 3a_weapon
+  node Artist-lab/skills-lab/darking-saga/srpg-concept-previs/scripts/build-concept-brief.mjs --validate
+  node Artist-lab/skills-lab/darking-saga/srpg-concept-previs/scripts/build-concept-brief.mjs --list
+  node Artist-lab/skills-lab/darking-saga/srpg-concept-previs/scripts/build-concept-brief.mjs --id char_13_richard_reinhart --step 3a_weapon
   ```
 - **Lab Step-by-Step `[PAUSE CHECK]` Rules (`1/`–`8/`):** Stop for Director review after each step (`1_face` -> `2_fullbody` -> `3a_weapon` / `3b_props` -> `4_turnaround` -> `5_material_swap`). **One-Call-Per-Sheet Gate:** return immediately after `1` single `generate_image` call per sheet (never burn extra unasked refinement calls). **Lock-When-Balanced & Surgical Head-Graft:** once a `2_fullbody` silhouette is tall & balanced, lock it immediately; swap faces via `Image 1 = Locked Body + Image 2 = Revised Face` (`ImagePaths` order locks body silhouette).
 - **Medieval Living Skin & Part Anchors:** Enforce rugged medieval hair (no modern salon slick-back) while preserving healthy living sun-tanned skin tones (never over-desaturate into undead grey-green); pass independently authored `Part Anchors` for `1/2`-scale crests without triggering `Full-Body Pixel-Lock`. On `HTTP 503`, close subagents cleanly (`0` active) and never spam retries.

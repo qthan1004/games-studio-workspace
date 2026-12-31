@@ -9,7 +9,7 @@
 ## 1. 4 Quy Chuẩn Vận Hành Bất Biến Của Studio ([PREFLIGHT.md](../.agent/PREFLIGHT.md))
 
 1. **Tách Biệt Tuyệt Đối Kho Workspace & Các Sub-Repo Dự Án Qua Git Submodules (`Zero Project Data in Workspace Git`):**
-   - Kho `games-studio-workspace` chỉ chứa hệ điều hành của Studio (`.agent/` skills, workflows, hooks, tools, khu thử nghiệm kỹ năng tách biệt `skills-lab/` và `documents/`).
+   - Kho `games-studio-workspace` chỉ chứa hệ điều hành của Studio (`.agent/` skills, workflows, hooks, tools, khu thử nghiệm kỹ năng tách biệt `Artist-lab/skills-lab/` và `documents/`).
    - Mỗi dự án trong `Projects/<slug>/` là một Git Repository độc lập có remote riêng (`git@github.com:<owner>/<slug>.git`) và được đăng ký vào Workspace dưới dạng **Git Submodule** trong `.gitmodules` (chỉ lưu con trỏ gitlink `160000` — **không một dòng code, tài sản đồ hoạ hay dữ liệu game nào nằm trực tiếp trong kho Git của Workspace**, nhưng khi clone bằng `git clone --recurse-submodules` hoặc chạy `git submodule update --init --recursive` sẽ tự động kéo trọn bộ các sub-repo dự án về máy). Các thư mục nháp/cục bộ như `Requests/`, `documents/*/`, `References/`, `.agent-runs/` vẫn bị khoá cứng trong [.gitignore](../.gitignore).
 2. **Luồng Duyệt 2 Bước (`Interview -> Overview Plan -> Producer Tự Bẻ Chi Tiết Lên GitHub`):**
    - **Bước 1:** Với dự án mới hoặc tính năng còn mở, Agent phỏng vấn ngắn gọn (`clarify` + `taste`) để hiểu đúng ý đồ & gu của ông. Nếu dự án đã có sẵn thông tin, Agent cử `research` đi đọc khảo sát trước.

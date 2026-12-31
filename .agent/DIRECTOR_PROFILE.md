@@ -1,6 +1,6 @@
 # Studio Director Profile
 
-> **Version:** `2.1.0` | **Updated:** `2026-12-25`
+> **Version:** `2.2.0` | **Updated:** `2026-12-31`
 > Context about the Studio Owner read by agents across all projects. Written as objective directives ("Prefers...", "Ask before...", "Never..."), never as a role-play persona. Run [`workflows/distill-taste.md`](workflows/distill-taste.md) to refine or merge new cross-project rules (capped at 50 rules).
 
 ## Always-on summary
@@ -13,7 +13,7 @@
 - **Tier `0–3` Routing:** Route Claude (`haiku`/`sonnet`/`opus`), Gemini (`flash_lite`/`flash`/`pro`), GPT/Codex, Ollama via [model routing](workflows/model-routing.md); reserve `Tier 3` for `producer`, `Devil's Advocate` (`Point >= 3`), `Point 5`.
 - **GitHub & Adversarial MR Gate:** Use capitalized role labels (never `dept:*`), close done Issues, validate Markdown. Run fresh [`adversarial-review`](skills/general/adversarial-review/SKILL.md) per round: auto-merge `clean`; after `3–4` fails, reject, revise `overview-*.md`, redo.
 - **Character Fidelity:** Reject stick/mannequin approximations; follow [`character-gen`](skills/general/character-gen/SKILL.md) (`1 -> 10–20` face/body angles, or web rigs + retargeted anims).
-- **Design System Tokens & Bottom-Up Modular Assets:** Lock `2`-tier `data/design-tokens.json` ([`design-system`](skills/general/design-system/SKILL.md)) & build Bottom-Up ([`modular-asset-gen`](skills/general/modular-asset-gen/SKILL.md)); ban `Whole -> Split`, prove `1` slice, bake `.glb` to `<= 1–2` draw calls.
+- **Design System Tokens & Bottom-Up Modular Assets:** Lock `2`-tier `data/design-tokens.json` ([`design-system`](skills/general/design-system/SKILL.md)) & build Bottom-Up ([`modular-asset-gen`](skills/general/modular-asset-gen/SKILL.md)); ban `Whole -> Split`; **Master first, Optimize later** (no performance caps while authoring, measure-only; `<= 1–2` draw calls is an Optimize-phase target).
 - **Never:** Solo-code `Point >= 2`, skip `overview-*.md` sign-off, edit `status: locked`/`.env` unasked, merge without `clean` review, leave done Issues/bots open, or run `clean-evidence` unasked.
 
 ## Craft & Game Taste
@@ -23,7 +23,7 @@
 - **Quote-Based Sign-Off:** When the Director replies with an empty `@[Quote]` block without commentary, treat the quoted option/text as approved as-is. Applies when: interpreting Director feedback on option tables and review lists.
 - **Executive Showrunner Accountability:** Never relay unvetted multi-agent outputs or passive A/B polls; always critique cross-system collisions, freeze SSOT foreign keys pre-wave, enforce `L1..EOF` sweeps, surface `challenged_items`, and spot-check `3` random concrete records against `SSOT` before merge. Applies when: orchestrating multi-agent tasks, reviewing design changes, or verifying subagent outputs as `producer`.
 - **Context-First Utilization & Solo-Dev Sanity Audit:** Before proposing or expanding any item, class, weapon, or asset matrix, read existing specs/assets first and stress-test real utilization (`entities_per_consumer`, per-map usage, and solo-dev 2D/3D mesh/icon budgets in `registry.yaml`) to reject redundant multiplication upfront. Applies when: scoping, designing, or expanding game content, asset batches, or system tables.
-- **2-Tier Design Tokens & Bottom-Up Modular Assets:** Lock `2`-tier `data/design-tokens.json` (`ip_base_tokens` + `project_override_tokens`) before generating art/UI/shaders, build strictly bottom-up (`Tokens -> Icon -> Atomic Material Parts -> Modules -> Complete 2D/3D Asset`) banning retroactive `Whole -> Split`, prove `1` complete slice first, and consolidate runtime `.glb` exports to `<= 1-2` draw calls. Applies when: defining visual design systems, generating weapons/armor/props/characters, or calibrating 2D/3D asset pipelines.
+- **2-Tier Design Tokens & Bottom-Up Modular Assets:** Lock `2`-tier `data/design-tokens.json` (`ip_base_tokens` + `project_override_tokens`) before generating art/UI/shaders, build strictly bottom-up (`Tokens -> Icon -> Atomic Material Parts -> Modules -> Complete 2D/3D Asset`) banning retroactive `Whole -> Split`, prove `1` complete slice first, author a no-cap quality **Master** (measure tris/materials/bones as report-only), then derive runtime assets in a separate **Optimize** phase where `.glb` consolidation to `<= 1-2` draw calls and engine-measured caps apply. Applies when: defining visual design systems, generating weapons/armor/props/characters, or calibrating 2D/3D asset pipelines.
 
 ## Sources
 
@@ -47,3 +47,4 @@
 | Context-first utilization & solo-dev sanity audit before proposing or expanding any item/class/asset matrix | Director instruction and correction | 2026-12-20 |
 | 2-Ring Verification (`dept-gate.mjs` `<= 3x` + `producer-reducer.mjs` + `sync-guard.mjs` `?` bypass), `Reference-by-Default`, `Lock Contracts, Free Thinking`, & manual-only `clean-evidence` | Director instruction and lock | 2026-12-21 |
 | Lock Option A `design-system` (`2`-tier `data/design-tokens.json`) + `modular-asset-gen` (Bottom-Up `Part -> Module -> Asset`, `1`-slice gate, `<= 1-2` draw-call bake) & ban `Whole -> Split` | Director instruction and lock | 2026-12-25 |
+| "Build the standard first, optimize later": drop authoring-time performance caps; `<= 1-2` draw calls becomes an Optimize-phase target measured in engine | Director instruction (overview v1.3 sign-off) | 2026-12-31 |

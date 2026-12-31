@@ -1,4 +1,4 @@
-# Experimental Skills Lab (`skills-lab/`)
+# Experimental Skills Lab (`Artist-lab/skills-lab/`)
 
 Isolated staging and cooking directory for **experimental / project-specific Agent Skills**.
 

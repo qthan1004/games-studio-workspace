@@ -1,7 +1,8 @@
 # Per-project requests & local plans (Projects/<slug> are tracked as Git Submodules)
 Requests/
 documents/*/
-/Artist-lab/
+/Artist-lab/*
+!/Artist-lab/skills-lab/
 /skills-lab/**/outputs/
 
 # Local reference material & cloned external skill catalogs
@@ -32,3 +33,4 @@ project.local.yaml
 .DS_Store
 Thumbs.db
 Desktop.ini
+/Artist-lab/skills-lab/**/outputs/
