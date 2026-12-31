@@ -1,6 +1,6 @@
 # Studio Roles Cluster — Department Roadmap
 
-**Version:** `2.0.0` | **Released:** `2026-12-21`
+**Version:** `2.1.0` | **Released:** `2026-12-31`
 
 Department playbooks mapped 1-to-1 to a real Game Studio. Pick the role(s) matching the assignment. Write isolation is enforced by [`hooks/write-guard.mjs`](../../hooks/write-guard.mjs), and every role enforces **2-Ring Verification** (`dept-gate.mjs <= 3x` -> `producer-reducer.mjs`).
 
@@ -25,7 +25,7 @@ flowchart TD
 | [`designer`](designer/SKILL.md) | `2.0.0` | `departments/02_game_design/**`, `departments/registry.yaml` | `game-brief.md`, GDDs by `rigor`, `Anti-Slop Litmus`, `0:00->1:30` walk, 3-phase choreography |
 | [`balance`](balance/SKILL.md) | `2.0.0` | `departments/03_balance_economy/**`, `departments/registry.yaml`, `data/balance/**`, `tools/simulators/*.mjs` | Sink/Faucet + `Gini` curves, 3-tier RNG, seeded `.mjs` simulator `## Measurements` |
 | [`level`](level/SKILL.md) | `2.0.0` | `departments/04_level_world/**`, `data/levels/**` | Player-metric layouts, Kishōtenketsu pacing, `DAG Soft-Lock` reachability proof |
-| [`art-audio`](art-audio/SKILL.md) | `2.1.0` | `departments/05_art_vfx_audio/**`, `<asset_root>/**`, `assets_source/**` | Art Bible, Hero Target family, Binary Raster/Alpha & zero source-leak check, Audio/Juice |
+| [`art-audio`](art-audio/SKILL.md) | `2.2.0` | `departments/05_art_vfx_audio/**`, `<asset_root>/**`, `assets_source/**` | Art Bible, Hero Target, `Master` report / `Optimize` budgets, Binary/Alpha/leak & GLB reopen check, Audio/Juice |
 | [`architect`](architect/SKILL.md) | `2.0.0` | `departments/06_architecture_tech/**`, shared schemas, `PROJECT.md` | Engine roots, `budgets:`/`lexical_guard:`/receipt schemas, versioned saves, 60 FPS, Scene Lock |
 | [`engineer`](engineer/SKILL.md) | `2.0.0` | `<code_root>/**`, `data/**`, `prototypes/**`, `tests/**`, `tools/**` | Data-driven code, 3-layer bug triage, TDD, `log-digest.mjs` & CLI debug hooks |
 | [`qa`](qa/SKILL.md) | `2.0.0` | GitHub Issue/PR comments *(strictly read-only on local repo)* | `Devil's Advocate` (`Point >= 3`), `3-Pass` review, `test-evidence-review`, `NOT_ASSESSED` guard |

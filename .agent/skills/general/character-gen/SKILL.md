@@ -1,50 +1,53 @@
 ---
 name: character-gen
-version: "1.1.0"
-released: "2026-12-28"
+version: "1.2.0"
+released: "2026-12-31"
 description: >
-  Engine-agnostic character and visual asset production pipeline using approved modular sources, licensed parametric bases, verified open
-  web rigs/models with retargeted animations or Nano Banana multi-angle generation (1 front
-  face -> 10-20 angles, then 1 front body -> 10-20 angles). Not for core physics code (use engineer).
+  Engine-agnostic character and creature production pipeline covering sourced open-license
+  rigs, provider-neutral multi-angle synthesis, and Reference-Fit modeling under the
+  Master -> Optimize lifecycle. Supports humanoid and non-humanoid/quadruped rigs.
+  Not for core physics code (use engineer) or weapon/prop graphs alone (use modular-asset-gen).
 ---
 
-# Multi-Angle Character Generation & Web Asset Retargeting
+# Character & Creature Production (`Master -> Optimize`)
 
-Produce authentic, consistent game characters (never crude primitive stick/cylinder approximations when real anime/stylized art is expected) that plug cleanly into **Web (`Three.js`/`PixiJS`), Godot, Unity, or Unreal**.
+Produce consistent, art-directed characters and creatures (never crude primitive approximations when stylized or realistic craft is expected) for **Web (`Three.js`/`PixiJS`), Godot, Unity, or Unreal**. Step-by-step capture, fitting, replay, and binding live in the [character workflow](../../../workflows/multi-view-character.md).
 
-## Choose the Right Production Track
+## Phase Rules & Design Setup
 
-Lock character skin/face SDF ramps, ink weight, and faction (`Channel R`) vs. grade (`Channel G/B`) tokens in `data/design-tokens.json` via [`../design-system/SKILL.md`](../design-system/SKILL.md) first. Plan independent outfit, hair and gear components with [modular-asset-gen](../modular-asset-gen/SKILL.md). Preserve continuous anatomy and size the number of body presets to proven reuse. Follow the [character workflow](../../../workflows/multi-view-character.md) for parametric imports, rig checks and expression coverage.
+Lock palette, material slots, ink, and any optional stylized-character ramps in `data/design-tokens.json` via [design-system](../design-system/SKILL.md) and `STYLE_ANCHOR.md`. Plan hair, attire, armor, harness, and gear as independent components via [modular-asset-gen](../modular-asset-gen/SKILL.md) and the [assembly workflow](../../../workflows/modular-asset-assembly.md).
 
-1. **Track A — Sourced Open-License Rig/Model + Engine Animation:**
-   - Fetch verified open-license (`CC0`, `CC-BY`, `MIT`) character assets from trusted repositories (e.g., VRoid/VRM `.vrm` anime humanoids, `.glb` skeletal characters, or open Spine/2D rigs).
-   - Record source URL, license, author attribution, and target scale in `<asset_root>/asset-manifest.json`.
-   - Drive or retarget full skeletal/procedural animation states (`idle`, `walk`, `run`, `interact/work`, `sit/chill`) cleanly onto the imported bone hierarchy (`VRMHumanBoneName`, glTF joints, or engine `Humanoid` avatar).
-2. **Track B — Nano Banana (`image-generator`) 2-Stage Multi-Angle Pipeline ([`../../../workflows/multi-view-character.md`](../../../workflows/multi-view-character.md)):**
-   - Use whenever generating custom characters, directional 2.5D sprites, or 3D modeling/texture reference sheets so identity **never drifts across camera angles or frames**:
-     - **Rule 1 — Face First (`1 Front -> 10..20 Angles`):** Generate **1 straight-on front face (`0°`)** hero anchor locking eye shape, iris highlights, hair locks, line weight, and shading. Once locked, generate **`10–20` directional head/face views** from all yaw/pitch angles (`0°` through `360°` + isometric/elevated pitch) conditioned on that exact front face.
-     - **Rule 2 — Body Second (`1 Front -> 10..20 Angles`):** Conditioned on the locked Face Anchor, generate **1 straight-on front full-body (`0°`)** anchor locking exact proportions (e.g., `1:7` non-chibi anime), attire, and footwear. Then generate **`10–20` directional full-body views** matching all `360°` yaw/pitch angles as the canonical consistency dataset before cutting animation poses or engine atlases.
+- **`phase: master` (Quality Only, Zero Caps):** Choose tracks and bases by art-direction fit, license clarity, silhouette, and deformation quality — **not** by triangle cap. Measure and report `tris`, `materials`, `bones`, `morphs`, and `draw_calls`. Lock the early-structure items from [modular-asset-gen](../modular-asset-gen/SKILL.md) (deformation loops, bone/socket names and axes, face UV keeping UV-offset and blendshape options open, material slot scheme, functional part split).
+- **`phase: optimize` (Derived From `master_ref`):** Select runtime base complexity, retopology/LODs, baked `Normal`/`AO`/`Curvature`, texture atlases, weight-influence caps, approved hidden-skin culling, and facial runtime choice (UV-offset atlas vs small blendshape whitelist) from **engine measurements in project `registry.yaml`**.
 
-3. **Track C — Parametric base study.** Record upstream version, code and data licenses separately, asset hashes, parameter values and export options. Evaluate one authorized base against the art direction, joint map, active expressions and project triangle budget before choosing it. Use its reproducible preset and section measurements as a method even when its output cannot ship.
+## Production Tracks (Master Phase)
+
+1. **Track A — Sourced Open-License Rig/Model + Retargeted Animation:** Import verified open-license (`CC0`, `CC-BY`, `MIT`) skeletal rigs matching the project's sourcing policy; record URL, separate code/data licenses, attribution, and hashes in `<asset_root>/asset-manifest.json`. Retarget canonical clips (`idle`, `walk`, `run`, `interact`, `rest`) onto the engine bone map.
+2. **Track B — Provider-Neutral Multi-Angle Synthesis:** Using any approved image-generation provider (e.g., `image-generator`, local diffusion, or licensed API tools — provider names are examples only), lock a canonical front face/head anchor before multi-angle head views, then a front full-body anchor before multi-angle body views (see [character workflow](../../../workflows/multi-view-character.md) for the exact step sequence).
+3. **Track C — Reference-Fit Construction:** Method-only iterative fitting (low-resolution cage -> subdivide -> refit -> layered independent parts -> multi-angle + hidden-skin + hair-root checks) with `observations` / `edit` / `solved-fit` file separation and byte-identical replay (steps in [character workflow](../../../workflows/multi-view-character.md)).
+4. **Track D — External Parametric Base Evaluation:** Evaluate an authorized parametric base solely for clean-room method, joint mapping, and expression coverage after verifying separate code vs data licenses. Defer runtime triangle-budget filtering to `phase: optimize`.
+
+## Non-Humanoid & Quadruped Branch
+
+For quadrupeds, winged beasts, or other non-humanoid creatures, do **not** reuse humanoid proportions, biped face assumptions, or humanoid bone maps. Define species-specific anatomical landmarks, spine/neck/tail/jaw deformation loops, gait cycle clips, and paw/hoof/claw ground contact checks. Model collars, harnesses, saddles, armor plates, and tags as independent modular parts fitted around fur/skin clearance.
 
 ## Engine-Agnostic Integration Contract
 
-| Target Engine | Track A (3D Rig / Web Model) | Track B (`10–20` View Dataset -> Runtime) |
+| Target Engine | 3D Rig / Model Track | Multi-Angle 2D/2.5D Track |
 |---|---|---|
-| **Web (`Three.js` / `PixiJS`)** | `@pixiv/three-vrm` (`.vrm` + `MToonMaterial`) or `GLTFLoader` + `AnimationMixer` | Camera-yaw-indexed 8/16-angle billboard/sprite sheets or UV-projected toon textures |
-| **Godot 4** | `.glb` / `godot-vrm` `Node3D` + `AnimationTree` bone retarget | `AnimatedSprite3D` / `SpriteFrames` indexed by `wrapi(yaw_sector)` |
-| **Unity** | `.fbx`/`.glb`/`UniVRM` `Humanoid` Avatar + `AnimatorController` | `SpriteLibraryAsset` + directional `BlendTree` |
+| **Web (`Three.js` / `PixiJS`)** | `GLTFLoader` (`.glb`) + `AnimationMixer` (or project-approved avatar format plugin) | Camera-yaw-indexed billboard/sprite sheets or UV-projected toon textures |
+| **Godot 4** | `.glb` `Node3D` + `AnimationTree` bone retarget (or project-approved avatar plugin) | `AnimatedSprite3D` / `SpriteFrames` indexed by `wrapi(yaw_sector)` |
+| **Unity** | `.fbx`/`.glb` `Humanoid`/`Generic` Avatar + `AnimatorController` | `SpriteLibraryAsset` + directional `BlendTree` |
 | **Unreal 5** | `SkeletalMesh` + `IK Retargeter` + `AnimBlueprint` | `PaperZD` multi-directional `AnimSequence` flipbooks |
 
 ## Mandatory Asset QA
 
-- **True Alpha & Clean Edges:** Strip solid neutral studio backgrounds into clean RGBA alpha; reject baked grey-white checkerboards, cropped feet/hair tips, or baked UI text.
-- **Locked Identity Check:** Compare `45°`, `90°`, and `180°` views side-by-side against the `0°` anchor — hair parting, asymmetric accessories, and outfit hemlines must match across all `10–20` angles.
-
-- **Real deformation:** Inspect the exported rig in the target importer. Check required socket names and parents, weight sums, influence limits, constraints, morphs and posed garment clearance. Retarget an actual clip, sample foot contacts, and verify a deliberately slipped test clip fails. Synthetic rig math only verifies the helper.
-- **Appearance:** Fit hair, coat, armor and props separately using isolated and exploded views. Check soft sleeves at two body proportions when claiming reuse. Verify neutral clay, face lighting and identity at gameplay size before batching.
+- **Clean Alpha & Identity:** Real RGBA transparency (no baked checkerboards, cropped tips, or UI text); compare `45°`, `90°`, and `180°` views against the `0°` anchor for asymmetric details.
+- **Real Deformation & Reopen Check:** Inspect the **exported** asset in the target importer (and fresh reopen for `.glb`) for material colors, reported tris, custom properties, required sockets/parents, weight sums/limits, constraints, morphs, garment clearance, and foot-drift on a real clip (plus a deliberately slipped negative test).
+- **Master Review Gates:** Qualify appearance with isolated/exploded views, neutral clay, lighting checks, blind A/B judge, and non-regression before batching (see [assembly workflow](../../../workflows/modular-asset-assembly.md)).
 
 ## Gotchas
 
-- **Generating animations straight from a text prompt without the `1 -> 10..20` Face & Body turnaround pack.** Causes severe face/outfit morphing every time the character turns or sits.
-- **Approximating stylized anime humans with geometric primitives.** Spheres, cones, and lathed tubes read as wooden mannequins; always use real rigged `.vrm`/`.glb` models or Nano Banana multi-view sheets.
+- **Animating straight from text prompts without a locked multi-angle turnaround.** Causes identity drift across camera yaw and poses.
+- **Choosing or rejecting Master bases by triangle budget.** Budget-based base selection belongs in `phase: optimize`, after quality and deformation are proven.
+- **Forcing humanoid rigs or primitive tubes onto styled characters or quadrupeds.** Use real rigged models, Reference-Fit cages, or species-appropriate skeletal templates.
