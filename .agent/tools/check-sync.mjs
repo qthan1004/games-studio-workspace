@@ -249,15 +249,38 @@ function countLines(text) {
 }
 
 function readRationale() {
-  if (values['json-delta-rationale'].trim()) return values['json-delta-rationale'].trim();
-  if (values.handoff) {
+  let raw = values['json-delta-rationale'].trim();
+  if (!raw && values.handoff) {
     const hPath = path.resolve(values.handoff);
     if (fs.existsSync(hPath)) {
       const m = fs.readFileSync(hPath, 'utf8').match(/^\s*(?:[-*]\s*)?\*{0,2}json_delta_rationale\*{0,2}\s*:\s*(.+)$/im);
-      if (m && m[1].trim()) return m[1].trim();
+      if (m && m[1].trim()) raw = m[1].trim();
     }
   }
-  return '';
+  if (!raw) return '';
+  if (raw.replace(/\s+/g, '').length < 10) {
+    errors.push(`Invalid json_delta_rationale '${raw}': must contain at least 10 non-space characters`);
+    return '';
+  }
+  return raw;
+}
+
+function isDataJsonTarget(rel) {
+  return /^data\/.+\.json$/i.test(rel) || /(?:^|\/)[^/]*manifest[^/]*\.json$/i.test(rel);
+}
+
+function walkJsonTargets(dir, acc = []) {
+  if (!fs.existsSync(dir)) return acc;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === '.git' || entry.name === 'node_modules') continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) walkJsonTargets(full, acc);
+    else if (entry.isFile() && entry.name.toLowerCase().endsWith('.json')) {
+      const rel = path.relative(projectRoot, full).replace(/\\/g, '/');
+      if (isDataJsonTarget(rel)) acc.push(rel);
+    }
+  }
+  return acc;
 }
 
 function findSiblingSchema(rel, fullPath) {
@@ -270,7 +293,36 @@ function findSiblingSchema(rel, fullPath) {
   return candidates.find(p => fs.existsSync(p)) || null;
 }
 
+function validateDataJsonFile(rel) {
+  const fullPath = path.join(projectRoot, rel);
+  if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) return false;
+  jsonFilesChecked++;
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+  } catch (err) {
+    errors.push(`${rel}: invalid JSON (${err.message})`);
+    return false;
+  }
+  const schemaPath = findSiblingSchema(rel, fullPath);
+  if (schemaPath) {
+    const schemaRel = path.relative(projectRoot, schemaPath).replace(/\\/g, '/');
+    try {
+      const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
+      const schemaErrors = [];
+      validateJsonSchema(parsed, schema, '$', schemaErrors);
+      for (const se of schemaErrors) {
+        errors.push(`${rel} (${schemaRel}): ${se}`);
+      }
+    } catch (err) {
+      errors.push(`${schemaRel}: invalid JSON schema (${err.message})`);
+    }
+  }
+  return true;
+}
+
 // P3: audit changed data/**/*.json and *manifest*.json against git HEAD.
+const jsonDeltaRationales = [];
 const headCheck = spawnSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: projectRoot, encoding: 'utf8' });
 if (!headCheck.error && headCheck.status === 0) {
   const prefixRes = spawnSync('git', ['rev-parse', '--show-prefix'], { cwd: projectRoot, encoding: 'utf8' });
@@ -279,39 +331,16 @@ if (!headCheck.error && headCheck.status === 0) {
     cwd: projectRoot,
     encoding: 'utf8'
   });
+  const rationale = readRationale();
   if (!diffRes.error && diffRes.status === 0) {
-    const rationale = readRationale();
     for (const line of diffRes.stdout.split(/\r?\n/)) {
       if (!line.trim()) continue;
       const parts = line.split('\t');
       if (parts.length < 3) continue;
       const [addStr, delStr] = parts;
       const rel = parts.slice(2).join('\t').replace(/\\/g, '/');
-      if (!/^data\/.+\.json$/i.test(rel) && !/(?:^|\/)[^/]*manifest[^/]*\.json$/i.test(rel)) continue;
-      const fullPath = path.join(projectRoot, rel);
-      if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) continue;
-      jsonFilesChecked++;
-      let parsed;
-      try {
-        parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
-      } catch (err) {
-        errors.push(`${rel}: invalid JSON (${err.message})`);
-        continue;
-      }
-      const schemaPath = findSiblingSchema(rel, fullPath);
-      if (schemaPath) {
-        const schemaRel = path.relative(projectRoot, schemaPath).replace(/\\/g, '/');
-        try {
-          const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
-          const schemaErrors = [];
-          validateJsonSchema(parsed, schema, '$', schemaErrors);
-          for (const se of schemaErrors) {
-            errors.push(`${rel} (${schemaRel}): ${se}`);
-          }
-        } catch (err) {
-          errors.push(`${schemaRel}: invalid JSON schema (${err.message})`);
-        }
-      }
+      if (!isDataJsonTarget(rel)) continue;
+      if (!validateDataJsonFile(rel)) continue;
       if (addStr !== '-' && delStr !== '-') {
         const added = Number(addStr);
         const deleted = Number(delStr);
@@ -319,14 +348,35 @@ if (!headCheck.error && headCheck.status === 0) {
         const prevRes = spawnSync('git', ['show', `HEAD:${repoPrefix}${rel}`], { cwd: projectRoot, encoding: 'utf8' });
         const prevLines = prevRes.status === 0 ? countLines(prevRes.stdout) : 0;
         const threshold = Math.max(deltaMax, prevLines * (deltaPct / 100));
-        if (delta > threshold && !rationale) {
-          const msg = `CONCERNS: ${rel} line delta ${delta} (+${added}/-${deleted}) exceeds threshold ${threshold} (max=${deltaMax}, ${deltaPct}% of ${prevLines} prev lines); supply --json-delta-rationale or json_delta_rationale: in handoff`;
-          concerns.push(msg);
-          if (values.strict) errors.push(msg);
-          else warnings.push(msg);
+        if (delta > threshold) {
+          if (rationale) {
+            jsonDeltaRationales.push({ file: rel, delta, threshold, rationale });
+          } else {
+            const msg = `CONCERNS: ${rel} line delta ${delta} (+${added}/-${deleted}) exceeds threshold ${threshold} (max=${deltaMax}, ${deltaPct}% of ${prevLines} prev lines); supply --json-delta-rationale or json_delta_rationale: in handoff`;
+            concerns.push(msg);
+            if (values.strict) errors.push(msg);
+            else warnings.push(msg);
+          }
         }
       }
     }
+  }
+  const untrackedRes = spawnSync('git', ['-c', 'core.quotepath=false', 'ls-files', '--others', '--exclude-standard', '--', '.'], {
+    cwd: projectRoot,
+    encoding: 'utf8'
+  });
+  if (!untrackedRes.error && untrackedRes.status === 0) {
+    for (const raw of untrackedRes.stdout.split(/\r?\n/)) {
+      const rel = raw.trim().replace(/\\/g, '/');
+      if (!rel || !isDataJsonTarget(rel)) continue;
+      warnings.push(`NOT_ASSESSED: ${rel} is untracked (not in git diff HEAD); stage or commit to run line-delta gate`);
+      validateDataJsonFile(rel);
+    }
+  }
+} else {
+  warnings.push('P3 data-JSON gate: NOT_ASSESSED (no git HEAD)');
+  for (const rel of walkJsonTargets(projectRoot)) {
+    validateDataJsonFile(rel);
   }
 }
 
@@ -338,6 +388,7 @@ if (values.json) {
     project: projectRoot,
     docsChecked: mdFiles.length,
     jsonFilesChecked,
+    jsonDeltaRationales,
     concerns,
     errors,
     warnings

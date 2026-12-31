@@ -270,12 +270,13 @@ test('FK-2: master phase defaults, family/params/generator, support rules, and r
   save();
   const resMetrics = checkAssembly(graph);
   assert.equal(resMetrics.metrics.tris, 250000);
+  assert.equal(resMetrics.metrics_status, 'self_reported');
 
   const cli = spawnSync(process.execPath, [
     path.resolve(import.meta.dirname, '../check-modular-assembly.mjs'), '--graph', graph
   ], { encoding: 'utf8' });
   assert.equal(cli.status, 0);
-  assert.match(cli.stdout, /metrics:.*tris=250000/);
+  assert.match(cli.stdout, /metrics \(self_reported\):.*tris=250000/);
 });
 
 test('FK-2: optimize phase requires master_ref, runtime GLB, runtime_sha256, and enforces budgets', t => {
@@ -304,11 +305,11 @@ test('FK-2: optimize phase requires master_ref, runtime GLB, runtime_sha256, and
   checkAssembly(graph, runtimePath);
 
   doc.budget_mode = 'enforce';
-  doc.metrics = { tris: 5001, materials: 2, draw_calls: 2 };
-  doc.budgets = { tris: 5000, materials: 2, draw_calls: 2 };
+  doc.metrics = { tris: 12, materials: 2, bones: 4, morphs: 2, draw_calls: 2 };
+  doc.budgets = { tris: 10, materials: 2, bones: 4, morphs: 2, draw_calls: 2 };
   save();
   assert.throws(() => checkAssembly(graph, runtimePath), /Budget exceeded: metrics\.tris/);
-  doc.metrics.tris = 4500;
+  doc.budgets.tris = 12;
   doc.metrics.materials = 3;
   save();
   assert.throws(() => checkAssembly(graph, runtimePath), /Budget exceeded: metrics\.materials/);
@@ -317,11 +318,44 @@ test('FK-2: optimize phase requires master_ref, runtime GLB, runtime_sha256, and
   save();
   assert.throws(() => checkAssembly(graph, runtimePath), /Budget exceeded: metrics\.draw_calls/);
   doc.metrics.draw_calls = 2;
+  doc.budgets.bones = 2;
   save();
-  checkAssembly(graph, runtimePath);
+  assert.throws(() => checkAssembly(graph, runtimePath), /Budget exceeded: metrics\.bones/);
+  doc.budgets.bones = 4;
+  doc.budgets.morphs = 1;
+  save();
+  assert.throws(() => checkAssembly(graph, runtimePath), /Budget exceeded: metrics\.morphs/);
+  doc.budgets.morphs = 2;
+  doc.budgets.unknown_cap = 5;
+  save();
+  assert.throws(() => checkAssembly(graph, runtimePath), /Unknown budgets key: unknown_cap/);
+  delete doc.budgets.unknown_cap;
+
+  doc.metrics.draw_calls = null;
+  save();
+  assert.throws(() => checkAssembly(graph, runtimePath), err => err.code === 'NOT_ASSESSED' && /metrics\.draw_calls/.test(err.message));
+  delete doc.metrics;
+  save();
+  assert.throws(() => checkAssembly(graph, runtimePath), err => err.code === 'NOT_ASSESSED' && /missing or null/.test(err.message));
+
+  doc.budgets.tris = 1000;
+  doc.metrics = { tris: 500, materials: 2, bones: 4, morphs: 2, draw_calls: 2 };
+  save();
+  assert.throws(() => checkAssembly(graph, runtimePath), /does not match runtime GLB triangle count 12/);
+
+  doc.budgets.tris = 12;
+  doc.metrics.tris = 12;
+  save();
+  const verified = checkAssembly(graph, runtimePath);
+  assert.equal(verified.metrics_status, 'tris_verified');
+  assert.equal(verified.runtime_tris, 12);
 
   doc.metrics.tris = 9999;
   doc.budget_mode = 'report';
+  save();
+  assert.throws(() => checkAssembly(graph, runtimePath), /does not match runtime GLB triangle count 12/);
+  doc.metrics.tris = 12;
+  doc.budgets.draw_calls = 1;
   save();
   checkAssembly(graph, runtimePath);
 });
@@ -403,5 +437,17 @@ test('FK-2: shared family generator path inside project/workspace root and null 
     doc.generator = badGen;
     save();
     assert.throws(() => checkAssembly(graph), /outside allowed root|relative file path/);
+  }
+
+  const agentGen = path.join(root, '.agent', 'tools', 'gen.py');
+  const hiddenGen = path.join(root, 'assets_source', '.hidden', 'gen.py');
+  fs.mkdirSync(path.dirname(agentGen), { recursive: true });
+  fs.mkdirSync(path.dirname(hiddenGen), { recursive: true });
+  fs.writeFileSync(agentGen, '# agent\n');
+  fs.writeFileSync(hiddenGen, '# hidden\n');
+  for (const dotGen of ['../../../.agent/tools/gen.py', '../../.hidden/gen.py']) {
+    doc.generator = dotGen;
+    save();
+    assert.throws(() => checkAssembly(graph), /dot-directory/);
   }
 });

@@ -296,8 +296,14 @@ if (role === 'art-audio') {
 }
 
 if (role === 'architect') {
-  const isStudioWorkspace = fs.existsSync(path.join(projectRoot, '.agent', 'skills')) &&
-    !fs.existsSync(path.join(projectRoot, 'PROJECT.md'));
+  const wsRoot = resolveWorkspace();
+  const relFromWs = path.relative(wsRoot, projectRoot).replace(/\\/g, '/');
+  const underProjects = /^projects(?:\/|$)/i.test(relFromWs) || /[\/\\]Projects[\/\\]/i.test(projectRoot);
+  const isStudioWorkspace = !underProjects &&
+    !fs.existsSync(path.join(projectRoot, 'PROJECT.md')) &&
+    fs.existsSync(path.join(projectRoot, '.agent', 'PREFLIGHT.md')) &&
+    fs.existsSync(path.join(projectRoot, '.agent', 'skills', 'general')) &&
+    fs.existsSync(path.join(projectRoot, '.agent', 'skills', 'roles'));
   if (isStudioWorkspace) {
     warnings.push('check-sync: NOT_ASSESSED (studio workspace)');
     const validateSkillsPath = path.join(import.meta.dirname, 'validate-skills.mjs');
@@ -317,12 +323,17 @@ if (role === 'architect') {
   } else {
     const checkSyncPath = path.join(import.meta.dirname, 'check-sync.mjs');
     const res = spawnSync(process.execPath, [checkSyncPath, '--project', projectRoot, '--json'], { encoding: 'utf8' });
+    let parsed = null;
+    try {
+      parsed = JSON.parse(res.stdout);
+    } catch { /* ignore non-JSON fallback */ }
+    if (parsed && Array.isArray(parsed.warnings)) {
+      for (const w of parsed.warnings) warnings.push(w);
+    }
     if (res.error || res.status !== 0) {
-      let detail = res.stderr || res.stdout || 'check-sync failed';
-      try {
-        const parsed = JSON.parse(res.stdout);
-        if (Array.isArray(parsed.errors) && parsed.errors.length) detail = parsed.errors.join('; ');
-      } catch { /* ignore non-JSON fallback */ }
+      const detail = (parsed && Array.isArray(parsed.errors) && parsed.errors.length)
+        ? parsed.errors.join('; ')
+        : (res.stderr || res.stdout || 'check-sync failed');
       errors.push(`Architect sync check failed: ${detail}`);
     }
   }

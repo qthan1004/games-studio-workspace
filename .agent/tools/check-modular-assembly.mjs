@@ -25,7 +25,6 @@ const SUPPORT_PIVOTS = ['bottom_center', 'grip_origin', 'socket_origin', 'custom
 const BUDGET_MODES = ['off', 'report', 'enforce'];
 const CONSTRUCTION_TIERS = ['C0', 'C1', 'C2'];
 const METRIC_KEYS = ['tris', 'materials', 'bones', 'morphs', 'draw_calls'];
-const ENFORCED_BUDGET_KEYS = ['tris', 'materials', 'draw_calls'];
 
 export function failureStatus(error) {
   return ['ENOENT','NOT_ASSESSED'].includes(error.code) ? 'NOT_ASSESSED' : 'BLOCKED';
@@ -249,7 +248,34 @@ function resolveSharedRoot(graphDir) {
   return graphDir;
 }
 
-function localFilePath(root, name, allowedRoot = root) {
+function glbTriangleCount(doc) {
+  const meshTris = mesh => {
+    let count = 0;
+    for (const p of mesh?.primitives || []) {
+      const mode = p.mode ?? 4;
+      if (mode !== 4 && mode !== 5 && mode !== 6) continue;
+      const elemCount = p.indices !== undefined
+        ? doc.accessors?.[p.indices]?.count
+        : doc.accessors?.[p.attributes?.POSITION]?.count;
+      if (!Number.isSafeInteger(elemCount) || elemCount <= 0) continue;
+      if (mode === 4) count += elemCount / 3;
+      else if (elemCount >= 3) count += elemCount - 2;
+    }
+    return count;
+  };
+  const nodesWithMesh = (doc.nodes || []).filter(n => n.mesh !== undefined && doc.meshes?.[n.mesh]);
+  if (nodesWithMesh.length) {
+    return nodesWithMesh.reduce((sum, n) => sum + meshTris(doc.meshes[n.mesh]), 0);
+  }
+  return (doc.meshes || []).reduce((sum, m) => sum + meshTris(m), 0);
+}
+
+function hasDotDirectory(base, target) {
+  const rel = path.relative(base, target).replace(/\\/g, '/');
+  return rel.split('/').slice(0, -1).some(seg => seg.startsWith('.') && seg !== '.' && seg !== '..');
+}
+
+function localFilePath(root, name, allowedRoot = root, { forbidDotDirs = false } = {}) {
   requireValue(
     nonempty(name) && !path.isAbsolute(name) && !/^[a-zA-Z]:/.test(name) && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(name),
     'Expected a relative file path'
@@ -257,8 +283,14 @@ function localFilePath(root, name, allowedRoot = root) {
   const file = path.resolve(root, name);
   const outsideMsg = allowedRoot === root ? 'Path outside graph folder' : 'Path outside allowed root';
   requireValue(isWithin(allowedRoot, file), outsideMsg);
+  if (forbidDotDirs) {
+    requireValue(!hasDotDirectory(allowedRoot, file), 'Path cannot resolve inside a dot-directory');
+  }
   const real = fs.realpathSync(file);
   requireValue(isWithin(allowedRoot, real), outsideMsg);
+  if (forbidDotDirs) {
+    requireValue(!hasDotDirectory(allowedRoot, real), 'Path cannot resolve inside a dot-directory');
+  }
   requireValue(fs.statSync(real).isFile(), 'Expected a file path: ' + name);
   return real;
 }
@@ -400,7 +432,7 @@ function validateGraphMetadata(root, graph) {
     requireValue(nonempty(graph.family_id), 'params requires family_id');
   }
   if (graph.generator !== undefined) {
-    localFilePath(root, graph.generator, resolveSharedRoot(root));
+    localFilePath(root, graph.generator, resolveSharedRoot(root), { forbidDotDirs: true });
   }
   if (graph.support !== undefined) {
     requireValue(isPlainObject(graph.support), 'Invalid support: expected object');
@@ -437,20 +469,23 @@ function validateGraphMetadata(root, graph) {
   }
   if (graph.budgets !== undefined) {
     requireValue(isPlainObject(graph.budgets), 'Invalid budgets: expected object');
-    for (const key of METRIC_KEYS) {
-      if (graph.budgets[key] !== undefined) {
-        requireValue(typeof graph.budgets[key] === 'number' && Number.isFinite(graph.budgets[key]) && graph.budgets[key] >= 0,
-          'Invalid budgets.' + key + ': expected non-negative number');
-      }
+    for (const key of Object.keys(graph.budgets)) {
+      requireValue(METRIC_KEYS.includes(key), 'Unknown budgets key: ' + key);
+      const val = graph.budgets[key];
+      requireValue(typeof val === 'number' && Number.isFinite(val) && val >= 0,
+        'Invalid budgets.' + key + ': expected non-negative number');
     }
   }
-  if (phase === 'optimize' && budget_mode === 'enforce' && graph.budgets && graph.metrics) {
-    for (const key of ENFORCED_BUDGET_KEYS) {
+  if (phase === 'optimize' && budget_mode === 'enforce' && graph.budgets) {
+    for (const key of Object.keys(graph.budgets)) {
       const limit = graph.budgets[key];
-      const actual = graph.metrics[key];
-      if (limit !== undefined && actual !== undefined && actual !== null) {
-        requireValue(actual <= limit, 'Budget exceeded: metrics.' + key + ' ' + actual + ' > budgets.' + key + ' ' + limit);
+      const actual = graph.metrics?.[key];
+      if (actual === undefined || actual === null) {
+        const error = new Error('Budget cannot be enforced: missing or null metrics.' + key);
+        error.code = 'NOT_ASSESSED';
+        throw error;
       }
+      requireValue(actual <= limit, 'Budget exceeded: metrics.' + key + ' ' + actual + ' > budgets.' + key + ' ' + limit);
     }
   }
   return { phase, budget_mode, metrics: graph.metrics };
@@ -512,6 +547,7 @@ export function checkAssembly(graphPath, runtimePath, {inputsOnly = false} = {})
   });
   if (!inputsOnly) proofViews(root, graph);
   let primitiveCount;
+  let runtimeTris;
   if (phase === 'optimize' && !inputsOnly) {
     requireValue(nonempty(graph.runtime_sha256), 'runtime_sha256 is required when phase is optimize');
     requireValue(nonempty(runtimePath), 'Runtime GLB (--runtime) is required when phase is optimize');
@@ -528,10 +564,20 @@ export function checkAssembly(graphPath, runtimePath, {inputsOnly = false} = {})
     requireValue(primitives?.length && primitives.every(p => doc.accessors?.[p.attributes?.POSITION]?.type === 'VEC3'),
       'Expected runtime primitives with POSITION');
     primitiveCount = primitives.length;
+    runtimeTris = glbTriangleCount(doc);
+    if (metrics?.tris !== undefined && metrics?.tris !== null) {
+      const tol = Math.max(2, Math.ceil(runtimeTris * 0.02));
+      requireValue(Math.abs(metrics.tris - runtimeTris) <= tol,
+        'metrics.tris ' + metrics.tris + ' does not match runtime GLB triangle count ' + runtimeTris);
+    }
   }
+  const metrics_status = metrics === undefined
+    ? undefined
+    : (runtimePath && metrics.tris !== undefined && metrics.tris !== null ? 'tris_verified' : 'self_reported');
   return {
     asset_id:graph.asset_id, mode:graph.mode, phase, budget_mode,
-    ...(metrics !== undefined ? {metrics} : {}),
+    ...(metrics !== undefined ? {metrics, metrics_status} : {}),
+    ...(runtimeTris !== undefined ? {runtime_tris:runtimeTris} : {}),
     parts, primitiveCount, inputsOnly, structuralOnly:true, visualReview:'NOT_ASSESSED'
   };
 }
@@ -544,7 +590,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     requireValue(values.graph, 'Usage: check-modular-assembly.mjs --graph <path> [--runtime <asset.glb> | --inputs-only] [--json]');
     const result = checkAssembly(values.graph, values.runtime, {inputsOnly:values['inputs-only']});
     const metricsLine = result.metrics
-      ? '\nmetrics: ' + Object.entries(result.metrics).map(([k, v]) => k + '=' + v).join(', ')
+      ? '\nmetrics (' + result.metrics_status + '): ' + Object.entries(result.metrics).map(([k, v]) => k + '=' + v).join(', ')
       : '';
     console.log(values.json ? JSON.stringify({ok:true, ...result}) : result.asset_id + ' structural checks passed; visual review NOT_ASSESSED' + metricsLine);
   } catch (error) {
