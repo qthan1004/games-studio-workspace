@@ -1,7 +1,7 @@
 ---
 name: model-routing
-version: "2.0.0"
-released: "2026-12-21"
+version: "2.1.0"
+released: "2026-12-31"
 description: Route Studio tasks across Tier 0-3 (Local Ollama, Claude, Gemini, GPT/Codex) by C/I/F/V Point score and enforce compact <= 30-line scout exchanges.
 ---
 
@@ -31,6 +31,8 @@ Reserve top-tier (`Tier 3` / `astra` / `opus` / `pro high`) for `producer`, `Dev
 - **Compact `Tier 1` Scout Exchanges:** Scouts must run `local-scout.mjs` first, inspect only targeted slices, and return `<= 30` lines with `confirmed / assumed / unknown` evidence and `path#Lstart-Lend` coordinates.
 - **QA & Devil's Advocate Floor:** `qa` and `Devil's Advocate` (`Point >= 3`) must run at a tier and effort `>=` the highest worker they review, in a fresh independent session.
 - **Fallback & Telemetry:** If a preferred model/effort is unavailable, select the closest comparable host tier, record the fallback in the `ROLE:` packet (`MODEL:` / `REASONING:`), and never claim backend verification unless the host confirms it.
+- **Non-Linear Effort Cost:** Reasoning effort is non-linear — some hosts hold quality at `low`/`medium` while others need `high`, and `max` effort can cost ~2.5–3x for flat gains; raise effort only on concrete evidence.
+- **Long-Context Cost Cliff & Thinking Sessions:** Some hosts reprice the whole request above a context threshold (e.g., `>272K` tokens), reinforcing `Tier 0`/`1` compact scouts over full-file dumps; editing earlier messages can break always-on-thinking sessions.
 
 Example `ROLE:` scout dispatch (`Tier 1`, `fork_turns: "none"`):
 

@@ -1,7 +1,7 @@
 ---
 name: executive-consistency-audit
-version: "2.0.0"
-released: "2026-12-21"
+version: "2.1.0"
+released: "2026-12-31"
 description: Mandatory 5-stage (Stage 0-4) Executive Showrunner workflow for producer: Reference-by-Default premise critique, universal cross-system stress-testing, pre-wave SSOT foreign-key freeze, L1..EOF sweeps, 2-Ring gates, and 3-sample random spot-checks.
 ---
 
@@ -34,7 +34,8 @@ Whenever parallel subagents edit coupled files across departments (`01_narrative
 ## Stage 3 — Full-File (`L1..EOF`) Sweep & Ring 1 (`dept-gate.mjs`)
 
 1. Every writer and `qa` reviewer runs `local-scout.mjs --intent contract` and full-file (`L1..EOF`) sweeps across touched specs, `PROJECT.md`, `STYLE_ANCHOR.md`, `MOC.md`, and `registry.yaml` to purge stale counts, superseded formulas, broken links, and `lexical_guard:` violations.
-2. **Ring 1 (`dept-gate.mjs <= 3x`):** Each department validates its own quantitative `## Measurements` via `node .agent/tools/dept-gate.mjs` (`<= 3` internal loops) and outputs a `<= 30`-line Compact Handoff in `.agent-runs/handoffs/<issue>-<role>.md` + `1` row in `.agent-runs/decisions.tsv`, or triggers `🚨 Andon` on loop `> 3`.
+2. **Pre-Lock Contradiction Sweep (`draft -> locked`):** Before any living doc flips `draft -> locked` (GDD freeze), run a read-only contradiction sweep across ALL active living docs (`PROJECT.md`, `STYLE_ANCHOR.md`, `MOC.md`, `registry.yaml`, `01..06`) — not only touched files — emitting a `does_not_match` table (`Doc A:Line | Doc B:Line | Dimension (number|rule|ID|timeline) | Conflict | Canonical Source`). Block locking until conflicts are resolved or explicitly deferred.
+3. **Ring 1 (`dept-gate.mjs <= 3x`):** Each department validates its own quantitative `## Measurements` via `node .agent/tools/dept-gate.mjs` (`<= 3` internal loops) and outputs a `<= 30`-line Compact Handoff in `.agent-runs/handoffs/<issue>-<role>.md` + `1` row in `.agent-runs/decisions.tsv`, or triggers `🚨 Andon` on loop `> 3`.
 
 ## Stage 4 — Ring 2 (`producer-reducer.mjs`), `3`-Sample Spot-Check & Validator Ratchet
 

@@ -1,7 +1,7 @@
 ---
 name: sync
-version: "2.0.0"
-released: "2026-12-21"
+version: "2.1.0"
+released: "2026-12-31"
 description: >
   Enforces mandatory bi-directional synchronization across PROJECT.md, STYLE_ANCHOR.md
   (including Golden Samples and lexical_guard), department GDDs, registry.yaml (including
@@ -38,7 +38,7 @@ node <workspace>/.agent/tools/check-sync.mjs --project <project-root> --json
 node <workspace>/.agent/tools/producer-reducer.mjs --project <project-root> --json
 ```
 
-Fix every broken link, unregistered cross-department conflict, `budgets:` violation (or document `budget_override_reason`), or `lexical_guard:` hit before reporting completion.
+Fix every broken link, unregistered cross-department conflict, `budgets:` violation (or document `budget_override_reason`), or `lexical_guard:` hit before reporting completion. Edits to `data/**/*.json` or manifests must pass `check-sync.mjs` schema + line-delta checks; large rewrites need an explicit rationale or Director sign-off.
 
 ## Gotchas
 
