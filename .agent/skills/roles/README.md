@@ -27,5 +27,5 @@ flowchart TD
 | [`level`](level/SKILL.md) | `2.0.0` | `departments/04_level_world/**`, `data/levels/**` | Player-metric layouts, Kishōtenketsu pacing, `DAG Soft-Lock` reachability proof |
 | [`art-audio`](art-audio/SKILL.md) | `2.2.0` | `departments/05_art_vfx_audio/**`, `<asset_root>/**`, `assets_source/**` | Art Bible, Hero Target, `Master` report / `Optimize` budgets, Binary/Alpha/leak & GLB reopen check, Audio/Juice |
 | [`architect`](architect/SKILL.md) | `2.0.0` | `departments/06_architecture_tech/**`, shared schemas, `PROJECT.md` | Engine roots, `budgets:`/`lexical_guard:`/receipt schemas, versioned saves, 60 FPS, Scene Lock |
-| [`engineer`](engineer/SKILL.md) | `2.0.0` | `<code_root>/**`, `data/**`, `prototypes/**`, `tests/**`, `tools/**` | Data-driven code, 3-layer bug triage, TDD, `log-digest.mjs` & CLI debug hooks |
-| [`qa`](qa/SKILL.md) | `2.0.0` | GitHub Issue/PR comments *(strictly read-only on local repo)* | `Devil's Advocate` (`Point >= 3`), `3-Pass` review, `test-evidence-review`, `NOT_ASSESSED` guard |
+| [`engineer`](engineer/SKILL.md) | `2.1.0` | `<code_root>/**`, `data/**`, `prototypes/**`, `tests/**`, `tools/**` | Data-driven code, 3-layer bug triage, TDD, `log-digest.mjs` & CLI debug hooks |
+| [`qa`](qa/SKILL.md) | `2.1.0` | GitHub Issue/PR comments *(strictly read-only on local repo)* | `Devil's Advocate` (`Point >= 3`), `3-Pass` review, `test-evidence-review`, `NOT_ASSESSED` guard |

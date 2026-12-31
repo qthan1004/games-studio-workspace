@@ -16,9 +16,9 @@ flowchart LR
 
 | Skill | Version | Trigger — Load When... | Companion Tool / Workflow |
 |---|---|---|---|
-| [`guardrails`](guardrails/SKILL.md) | `2.0.0` | Setting up session boundaries, 2-Ring gates, `Lock Contracts Free Thinking`, or evidence honesty | [`PREFLIGHT.md`](../../PREFLIGHT.md) |
+| [`guardrails`](guardrails/SKILL.md) | `2.1.0` | Setting up session boundaries, 2-Ring gates, `Lock Contracts Free Thinking`, or evidence honesty | [`PREFLIGHT.md`](../../PREFLIGHT.md) |
 | [`critical-design-research`](critical-design-research/SKILL.md) | `2.0.0` | Critiquing/redesigning systems via `Reference-by-Default`, `10 Game Design Fallacies`, & `STYLE_ANCHOR.md` | [`roles/research`](../roles/research/SKILL.md) |
-| [`sync`](sync/SKILL.md) | `2.0.0` | Creating or changing mechanics, `budgets:`, `lexical_guard:`, stats, schemas, or statuses | `check-sync.mjs` & `producer-reducer.mjs` |
+| [`sync`](sync/SKILL.md) | `2.1.0` | Creating or changing mechanics, `budgets:`, `lexical_guard:`, stats, schemas, or statuses | `check-sync.mjs` & `producer-reducer.mjs` |
 | [`taste`](taste/SKILL.md) | `1.0.0` | Aligning output with Director taste / `STYLE_ANCHOR.md`, or recording a user correction | [`workflows/distill-taste.md`](../../workflows/distill-taste.md) |
 | [`clarify`](clarify/SKILL.md) | `1.1.0` | Running upfront project/feature discovery interviews & High-Level Overview Plan sign-off | [`workflows/overview-plan.md`](../../workflows/overview-plan.md) |
 | [`design-system`](design-system/SKILL.md) | `1.2.0` | Locking `2`-tier `data/design-tokens.json` (with optional stylized ramps) for prompts, `CIELAB`, `RGBA` masks, UI, & portals | [`modular-asset-gen`](modular-asset-gen/SKILL.md) |
