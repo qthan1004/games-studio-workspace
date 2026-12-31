@@ -37,7 +37,7 @@ description: >
 |---|---:|---|
 | **`Covenant.Core` + `Utility AI`** | `<= 0.50 ms` (`<= 0.85 ms` AI turn) | Flat `14B` structs, `stackalloc` previews, `0 B GC`, zero `LINQ`/boxing/`O(N^2)` frame scans. |
 | **`URP Render & SRP Batcher`** | `<= 6.50 ms` (`< 150` SetPass) | **`1 SMR + 1 Texture Atlas`** (`2K` BC7 Hero/Boss, `1K` Creep) + `1` shared-variant `MToon` material under `1` `48°` Directional Key Light (`Face_Protected` sphere normals; weapon on `Hand_R` socket at `Grip Pivot 0,0,0`). |
-| **`Animator` (`11 Master Rigs`) & `Cloth/Bone`** | `<= 2.50 ms` | **Disable `100%` of dynamic hair/cape physics at wide `38°` (`FOV 24°`) tactical zoom**; enable **only on `1–2` pawns** during close zoom / `Cut-in <= 1.5s` (`FOV 32°`) or `Camp Inspect`. |
+| **`Animator` (`7 Master Rigs`) & `Cloth/Bone`** | `<= 2.50 ms` | **Disable `100%` of dynamic hair/cape physics at wide `38°` (`FOV 24°`) tactical zoom**; enable **only on `1–2` pawns** during close zoom / `Cut-in <= 1.5s` (`FOV 32°`) or `Camp Inspect`. |
 | **UI, 5-Layer Stencil Decals & Pooled VFX** | `<= 3.00 ms` | Event-driven UI; pooled combat text, decals (`Gold Sanctuary` > `Crimson [FF: ON]` > `Amber/Azure Spawn` > `Azure Safe`), and `Reinhart` `Astra` VFX. |
 | **`4-Bus CC0 Audio` & OS Headroom** | `>= 3.32 ms` | Voice stealing (`<= 3` hits / `60 ms`), `3–4` round-robin clips (`±6%..±9%` pitch), sidechain ducking. |
 

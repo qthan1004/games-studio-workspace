@@ -31,14 +31,14 @@ Convert locked Stage-1 Seinen blueprints (`srpg-concept-previs`) into `URP SRP B
 
 1. **At Most `1` Live MCP Agent:** Connect **only `1` live agent** to `blender-mcp` (`localhost:9876`); run heavy cleanup/bake/QA in parallel via headless `--background` CLI.
 2. **Hard Ban on Monolithic Dressed Blobs & Stale 3D Artifacts:** Never generate dressed full-body sheets as one blob or reuse failed test meshes. Locked Stage-1 2D Concept Sheets (`4A`, `3A`, `3B`, `Hair 4-View`, `Face Anchor`) remain authoritative.
-3. **Naming, Custom Props & Provenance:** Enforce `ARM_`, `SM_BASE_`, `SM_PART_`, `SM_CHR_`, `SM_PROP_`, `SM_WPN_`, `MAT_`, `TEX_`, `Socket_`. Tag objects with FK-3 custom props (`family_id`, `instance_id`, `part_id`, `construction_tier`, `inferred`, `support_surface`, `pivot`) verified through GLB reopen, and track provenance in `data/assets/asset-manifest.json`.
+3. **Naming, Custom Props & Provenance:** Enforce `ARM_`, `SM_BASE_`, `SM_PART_`, `SM_CHR_`, `SM_PROP_`, `SM_WPN_`, `MAT_`, `TEX_`, `Socket_`. Tag objects with semantic custom properties (`family_id`, `instance_id`, `part_id`, `construction_tier`, `inferred`, `support_surface`, `pivot`) verified through GLB reopen, and track provenance in `data/assets/asset-manifest.json`.
 
 ## Pipeline Phases (`phase: master` -> `phase: optimize`)
 
 Reference proof: `Artist-lab/Osterra-Artist-Workflow-Lab/bench_05_object_family/` (object-family prototype, contact check `<= 2 mm`, GLB reopen, non-regression, blind A/B, and Optimize-phase LOD/bake measurement).
 
 1. **Component Planning & Assembly Graph (`phase: master`):**
-   - Inspect locked Stage-1 sheets and cross-sheet rules. Follow the [assembly graph](../../../.agent/workflows/modular-asset-assembly.md) with FK-2 fields (`phase: "master"`, `family_id`, `generator`, `params`, `support`, `budget_mode: "report"`).
+   - Inspect locked Stage-1 sheets and cross-sheet rules. Follow the [assembly graph](../../../../.agent/workflows/modular-asset-assembly.md) with `assembly_graph` extension fields (`phase: "master"`, `family_id`, `generator`, `params`, `support`, `budget_mode: "report"`).
    - Decide early structure (not caps): deformation topology flow, face loops, bone/socket names + axes/scale, face UV layout supporting both UV-offset and blendshape options, material slot/mask scheme, and functional part split.
    - Author independent sources with complete hidden contacts and local section profiles; reject cut-up masters and uniform silhouette extrusion.
 2. **Per-Piece Authoring (`phase: master`, No Authoring Caps):**
@@ -48,7 +48,7 @@ Reference proof: `Artist-lab/Osterra-Artist-Workflow-Lab/bench_05_object_family/
    - Render locked orthographic/three-quarter QA views (`front_0`, `side_90`, `back_180`, `iso_45`).
    - Run `compare_lookdev.py nonregress` against the parent audit (finding counts must stay `<=` parent unless a `physical_validity` fix ID is declared) and `compare_lookdev.py blindpairs` (order-swapped A/B + identical controls) for visual judge sign-off.
 4. **Assembly & Exploded Fit Check (`phase: master`):**
-   - Assemble accepted parts by socket/pivot (`grip_origin`, `bottom_center`, etc.), inspect hidden contacts and exploded views, verify FK-3 custom properties survive `.glb` export -> reopen, and validate with `check-modular-assembly.mjs`.
+   - Assemble accepted parts by socket/pivot (`grip_origin`, `bottom_center`, etc.), inspect hidden contacts and exploded views, verify semantic custom properties survive `.glb` export -> reopen, and validate with `check-modular-assembly.mjs`.
 5. **Optimize Phase (`phase: optimize`, From Accepted `master_ref` Only):**
    - Run Quad retopo / decimate (`QuadriFlow` or `DECIMATE`), cull occluded inner faces, bake Normal/AO/Curvature maps from Master to LOD, consolidate atlases, transfer `Top <= 4` bone weights (`KDTree`), keep weapons detached at `(0,0,0)` on `Socket_Hand_R`, and make the runtime facial choice (UV-offset atlas vs small blendshape whitelist) from measurements.
    - Apply **Optimize-phase targets from engine measurements** recorded in the project `registry.yaml` (`<= 1-2` draw calls per consolidated asset as default target). Run `--budget-mode enforce` only here with explicit targets from `registry.yaml`.

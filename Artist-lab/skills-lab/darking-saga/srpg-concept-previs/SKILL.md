@@ -24,11 +24,11 @@ description: >
 | **1. Characters** | `36` Playables, Humanoid Bosses/Troops, Beasts/Seraphim | `Nano Banana` (`1 -> 10..20` Face & Body turnaround, `Seinen Dark-Fantasy` + RGBA) | **Track A (3D):** `MPFB2` Base + Part-by-Part `Hunyuan3D-2mv / Meshy` -> `Blender 5.3` (`RIG-01..11`)<br>**Track B (2.5D):** Cutout/Spine 2D sprites over `2.0m` 3D grid |
 | **2. Weapons & Relics** | `22 Subtypes` (`Grade I–V`), Shields | Orthographic `Front / Side / Top` sheet (`#E8ECEF` + RGBA) | `TRELLIS 2` / hard-surface `bpy` (`Planar Decimate`, `Grip Pivot 0,0,0`) |
 | **3. Environments** | `7 Nations` Biomes & `2.0m` Grid Kits | `38°` Isometric Moodboard + `2.0m × 2.0m` Blockout Sheet | Modular Blender `5.3` `2.0m` Kit + `Poly Haven CC0` (`1k–2k`) |
-| **4. Skill VFX & Arts** | Class Arts, `Reinhart` Chain, `36` Ultimates | `3-Phase` Frame/ms Storyboard + Carrier Mesh Callouts | `3D VFX Carrier Meshes` + `Master Rig Clip Slicing` (`11 Master Rigs`) |
+| **4. Skill VFX & Arts** | Class Arts, `Reinhart` Chain, `36` Ultimates | `3-Phase` Frame/ms Storyboard + Carrier Mesh Callouts | `3D VFX Carrier Meshes` + `Master Rig Clip Slicing` (`7 Master Rigs`) |
 
 ## 4-Lane Deterministic Blueprint Contract
 
-Follow the [assembly graph](../../../.agent/workflows/modular-asset-assembly.md) for every physical component. Establish independent functional sources and hidden mating surfaces before composing sheets. Separate material regions from the component list. Specify local root, middle and end sections with width, thickness, profile and intended taper. Include isolated front, side, rear and three-quarter plates, socket orientation, exploded fit and native-scale review. Keep registration marks on guides. A compiled brief verifies instructions only. Stage 2 remains ON HOLD.
+Follow the [assembly graph](../../../../.agent/workflows/modular-asset-assembly.md) for every physical component. Establish independent functional sources and hidden mating surfaces before composing sheets. Separate material regions from the component list. Specify local root, middle and end sections with width, thickness, profile and intended taper. Include isolated front, side, rear and three-quarter plates, socket orientation, exploded fit and native-scale review. Keep registration marks on guides. A compiled brief verifies instructions only. Stage 2 remains ON HOLD.
 
 ### Lane 1 — Characters (`Seinen Turnaround + Macro Part Callouts`)
 
@@ -78,7 +78,7 @@ Follow the [assembly graph](../../../.agent/workflows/modular-asset-assembly.md)
 
 ## 2D assembly replay
 
-Use the [lab compositor](../../../Artist-lab/Osterra-Artist-Workflow-Lab/bench_01_lookdev_loop/run_modular_weapon_slice.mjs) with a completed 2D graph and isolated components. Run `node <compositor> --graph <path> --out-dir <new-directory>` and repeat with `--verify` against the same output. For each graph, keep a separate build directory beside it, for example `build-01/`. Require `verified: true` before submission. Attach the verified build’s `provenance.json` path and replay result to the handoff. Inspect the resulting modules and composite according to the [review workflow](../../../.agent/workflows/modular-asset-assembly.md#2d-assembly-replay). Legacy segmentation is diagnostic only.
+Use the [lab compositor](../../../Osterra-Artist-Workflow-Lab/bench_01_lookdev_loop/run_modular_weapon_slice.mjs) with a completed 2D graph and isolated components. Run `node <compositor> --graph <path> --out-dir <new-directory>` and repeat with `--verify` against the same output. For each graph, keep a separate build directory beside it, for example `build-01/`. Require `verified: true` before submission. Attach the verified build’s `provenance.json` path and replay result to the handoff. Inspect the resulting modules and composite according to the [review workflow](../../../../.agent/workflows/modular-asset-assembly.md#2d-assembly-replay). Legacy segmentation is diagnostic only.
 
 ## Stage 1 -> Stage 2 Hand-off Gate
 
