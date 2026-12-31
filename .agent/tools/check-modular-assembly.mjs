@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { crc32, inflateSync } from 'node:zlib';
+import { resolveWorkspace } from './lib/studio-gates.mjs';
 
 function requireValue(condition, message) {
   if (!condition) throw new Error(message);
@@ -13,6 +14,18 @@ function requireValue(condition, message) {
 function nonempty(value) {
   return typeof value === 'string' && value.trim().length > 0;
 }
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+const PHASES = ['master', 'optimize'];
+const SUPPORT_SURFACES = ['ground', 'table_top', 'wall_mount', 'hand_socket', 'floating_socket', 'none'];
+const SUPPORT_PIVOTS = ['bottom_center', 'grip_origin', 'socket_origin', 'custom'];
+const BUDGET_MODES = ['off', 'report', 'enforce'];
+const CONSTRUCTION_TIERS = ['C0', 'C1', 'C2'];
+const METRIC_KEYS = ['tris', 'materials', 'bones', 'morphs', 'draw_calls'];
+const ENFORCED_BUDGET_KEYS = ['tris', 'materials', 'draw_calls'];
 
 export function failureStatus(error) {
   return ['ENOENT','NOT_ASSESSED'].includes(error.code) ? 'NOT_ASSESSED' : 'BLOCKED';
@@ -145,8 +158,8 @@ function section({triangles, minY, maxY}, position, part) {
   }
   requireValue(Number.isFinite(minX), 'No geometry at position ' + position);
   const result = {position, width_mm:maxX - minX, thickness_mm:maxZ - minZ};
-  if (position > 0 && position < 1 && (/blade/i.test(part.role) || part.edge !== undefined)) {
-    requireValue(['left','right','both'].includes(part.edge), 'Blade needs edge left, right or both');
+  if (position > 0 && position < 1 && part.edge !== undefined) {
+    requireValue(['left','right','both'].includes(part.edge), 'edge must be left, right or both');
     const limit = part.edge_max_ratio ?? 0.5;
     requireValue(Number.isFinite(limit) && limit > 0 && limit < 1 &&
       (limit === 0.5 || nonempty(part.edge_ratio_reason)), 'Invalid edge_max_ratio or missing edge_ratio_reason');
@@ -203,14 +216,55 @@ function uniqueIds(items, key) {
   return ids;
 }
 
-function localFile(root, name) {
-  requireValue(nonempty(name) && !path.isAbsolute(name), 'Expected a relative file path');
+function isWithin(base, target) {
+  const rel = path.relative(base, target);
+  return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
+}
+
+function checkRelativeSyntax(root, name) {
+  requireValue(
+    nonempty(name) && !path.isAbsolute(name) && !/^[a-zA-Z]:/.test(name) && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(name),
+    'Expected a relative file path'
+  );
   const file = path.resolve(root, name);
-  for (const candidate of [file, fs.realpathSync(file)]) {
-    const rel = path.relative(root, candidate);
-    requireValue(!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep), 'Path outside graph folder');
+  requireValue(isWithin(root, file), 'Path outside graph folder');
+  return file;
+}
+
+function resolveSharedRoot(graphDir) {
+  let dir = graphDir;
+  while (true) {
+    if (fs.existsSync(path.join(dir, 'PROJECT.md')) || fs.existsSync(path.join(dir, '.agent', 'skills'))) {
+      return dir;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
   }
-  return fs.readFileSync(file);
+  const ws = resolveWorkspace();
+  if (fs.existsSync(ws)) {
+    const realWs = fs.realpathSync(ws);
+    if (isWithin(realWs, graphDir)) return realWs;
+  }
+  return graphDir;
+}
+
+function localFilePath(root, name, allowedRoot = root) {
+  requireValue(
+    nonempty(name) && !path.isAbsolute(name) && !/^[a-zA-Z]:/.test(name) && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(name),
+    'Expected a relative file path'
+  );
+  const file = path.resolve(root, name);
+  const outsideMsg = allowedRoot === root ? 'Path outside graph folder' : 'Path outside allowed root';
+  requireValue(isWithin(allowedRoot, file), outsideMsg);
+  const real = fs.realpathSync(file);
+  requireValue(isWithin(allowedRoot, real), outsideMsg);
+  requireValue(fs.statSync(real).isFile(), 'Expected a file path: ' + name);
+  return real;
+}
+
+function localFile(root, name) {
+  return fs.readFileSync(localFilePath(root, name));
 }
 
 export function rasterInfo(bytes, name) {
@@ -335,11 +389,96 @@ export function planLayers(graph, graphPath) {
   return {canvas, modules};
 }
 
+function validateGraphMetadata(root, graph) {
+  const phase = graph.phase === undefined ? 'master' : graph.phase;
+  requireValue(PHASES.includes(phase), 'Invalid phase: expected master or optimize');
+  if (graph.family_id !== undefined) {
+    requireValue(nonempty(graph.family_id), 'Invalid family_id: expected non-empty string');
+  }
+  if (graph.params !== undefined) {
+    requireValue(isPlainObject(graph.params), 'Invalid params: expected object');
+    requireValue(nonempty(graph.family_id), 'params requires family_id');
+  }
+  if (graph.generator !== undefined) {
+    localFilePath(root, graph.generator, resolveSharedRoot(root));
+  }
+  if (graph.support !== undefined) {
+    requireValue(isPlainObject(graph.support), 'Invalid support: expected object');
+    requireValue(SUPPORT_SURFACES.includes(graph.support.surface), 'Invalid support.surface');
+    if (graph.support.pivot !== undefined) {
+      requireValue(SUPPORT_PIVOTS.includes(graph.support.pivot), 'Invalid support.pivot');
+    }
+    const tol = graph.support.contact_tolerance_mm === undefined ? 2 : graph.support.contact_tolerance_mm;
+    requireValue(typeof tol === 'number' && Number.isFinite(tol) && tol > 0,
+      'Invalid support.contact_tolerance_mm: expected positive number');
+    if (['floating_socket', 'none'].includes(graph.support.surface)) {
+      requireValue(nonempty(graph.support.exception_reason),
+        'support.exception_reason required for surface ' + graph.support.surface);
+    }
+  }
+  const budget_mode = graph.budget_mode === undefined ? 'report' : graph.budget_mode;
+  requireValue(BUDGET_MODES.includes(budget_mode), 'Invalid budget_mode: expected off, report or enforce');
+  requireValue(budget_mode !== 'enforce' || phase === 'optimize',
+    'budget_mode enforce is allowed only when phase is optimize');
+  if (phase === 'optimize') {
+    requireValue(nonempty(graph.master_ref), 'master_ref is required when phase is optimize');
+    localFilePath(root, graph.master_ref);
+  } else if (graph.master_ref !== undefined) {
+    localFilePath(root, graph.master_ref);
+  }
+  if (graph.metrics !== undefined) {
+    requireValue(isPlainObject(graph.metrics), 'Invalid metrics: expected object');
+    for (const key of METRIC_KEYS) {
+      if (graph.metrics[key] !== undefined && graph.metrics[key] !== null) {
+        requireValue(typeof graph.metrics[key] === 'number' && Number.isFinite(graph.metrics[key]) && graph.metrics[key] >= 0,
+          'Invalid metrics.' + key + ': expected non-negative number or null');
+      }
+    }
+  }
+  if (graph.budgets !== undefined) {
+    requireValue(isPlainObject(graph.budgets), 'Invalid budgets: expected object');
+    for (const key of METRIC_KEYS) {
+      if (graph.budgets[key] !== undefined) {
+        requireValue(typeof graph.budgets[key] === 'number' && Number.isFinite(graph.budgets[key]) && graph.budgets[key] >= 0,
+          'Invalid budgets.' + key + ': expected non-negative number');
+      }
+    }
+  }
+  if (phase === 'optimize' && budget_mode === 'enforce' && graph.budgets && graph.metrics) {
+    for (const key of ENFORCED_BUDGET_KEYS) {
+      const limit = graph.budgets[key];
+      const actual = graph.metrics[key];
+      if (limit !== undefined && actual !== undefined && actual !== null) {
+        requireValue(actual <= limit, 'Budget exceeded: metrics.' + key + ' ' + actual + ' > budgets.' + key + ' ' + limit);
+      }
+    }
+  }
+  return { phase, budget_mode, metrics: graph.metrics };
+}
+
+function validatePartMetadata(root, part, inputsOnly) {
+  if (part.construction_tier !== undefined) {
+    requireValue(CONSTRUCTION_TIERS.includes(part.construction_tier),
+      'Invalid construction_tier: expected C0, C1 or C2');
+  }
+  if (part.inferred !== undefined) {
+    requireValue(typeof part.inferred === 'boolean', 'Invalid inferred: expected boolean');
+  }
+  if (part.evidence_refs !== undefined) {
+    requireValue(Array.isArray(part.evidence_refs), 'Invalid evidence_refs: expected array of relative paths');
+    for (const ref of part.evidence_refs) {
+      if (inputsOnly) checkRelativeSyntax(root, ref);
+      else localFilePath(root, ref);
+    }
+  }
+}
+
 export function checkAssembly(graphPath, runtimePath, {inputsOnly = false} = {}) {
   const root = fs.realpathSync(path.dirname(graphPath));
   const graph = JSON.parse(fs.readFileSync(graphPath, 'utf8'));
   requireValue(['2d','3d'].includes(graph.mode), 'Explicit mode 2d or 3d required. Legacy graph lacks production proof');
   requireValue(nonempty(graph.asset_id) && nonempty(graph.category), 'Require asset_id and category');
+  const { phase, budget_mode, metrics } = validateGraphMetadata(root, graph);
   const unused = uniqueIds(graph.parts, 'part_id');
   requireValue(unused.size >= 2, 'Modular assembly needs independent parts');
   uniqueIds(graph.modules, 'module_id');
@@ -358,6 +497,7 @@ export function checkAssembly(graphPath, runtimePath, {inputsOnly = false} = {})
   const parts = graph.parts.map(part => {
     try {
       requireValue(nonempty(part.role) && nonempty(part.source), 'Missing role or source');
+      validatePartMetadata(root, part, inputsOnly);
       const isMesh = graph.mode === '3d';
       if (isMesh) requireValue(/\.glb$/i.test(part.source), 'Expected standalone local GLB');
       const bytes = isMesh ? localFile(root, part.source) : imageFile(root, part.source, true);
@@ -372,6 +512,10 @@ export function checkAssembly(graphPath, runtimePath, {inputsOnly = false} = {})
   });
   if (!inputsOnly) proofViews(root, graph);
   let primitiveCount;
+  if (phase === 'optimize' && !inputsOnly) {
+    requireValue(nonempty(graph.runtime_sha256), 'runtime_sha256 is required when phase is optimize');
+    requireValue(nonempty(runtimePath), 'Runtime GLB (--runtime) is required when phase is optimize');
+  }
   if (runtimePath) {
     requireValue(!inputsOnly, 'Runtime validation requires complete evidence');
     requireValue(graph.mode === '3d' && path.parse(runtimePath).name === graph.asset_id, 'Runtime asset identity mismatch');
@@ -385,7 +529,11 @@ export function checkAssembly(graphPath, runtimePath, {inputsOnly = false} = {})
       'Expected runtime primitives with POSITION');
     primitiveCount = primitives.length;
   }
-  return {asset_id:graph.asset_id, mode:graph.mode, parts, primitiveCount, inputsOnly, structuralOnly:true, visualReview:'NOT_ASSESSED'};
+  return {
+    asset_id:graph.asset_id, mode:graph.mode, phase, budget_mode,
+    ...(metrics !== undefined ? {metrics} : {}),
+    parts, primitiveCount, inputsOnly, structuralOnly:true, visualReview:'NOT_ASSESSED'
+  };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -395,7 +543,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   try {
     requireValue(values.graph, 'Usage: check-modular-assembly.mjs --graph <path> [--runtime <asset.glb> | --inputs-only] [--json]');
     const result = checkAssembly(values.graph, values.runtime, {inputsOnly:values['inputs-only']});
-    console.log(values.json ? JSON.stringify({ok:true, ...result}) : result.asset_id + ' structural checks passed; visual review NOT_ASSESSED');
+    const metricsLine = result.metrics
+      ? '\nmetrics: ' + Object.entries(result.metrics).map(([k, v]) => k + '=' + v).join(', ')
+      : '';
+    console.log(values.json ? JSON.stringify({ok:true, ...result}) : result.asset_id + ' structural checks passed; visual review NOT_ASSESSED' + metricsLine);
   } catch (error) {
     const status = failureStatus(error);
     console.log(values.json ? JSON.stringify({ok:false, status, errors:[error.message]}) : status + ': ' + error.message);

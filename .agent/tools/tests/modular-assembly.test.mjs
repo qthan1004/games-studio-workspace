@@ -198,3 +198,210 @@ test('art gate follows canonical runtime to graph and checks unrelated GLB heade
   assert.equal(gate('bad.png').ok,false);
   assert.equal(gate('bad.webp').ok,false);
 });
+
+test('FK-2: master phase defaults, family/params/generator, support rules, and report-only metrics', t => {
+  const {graph,doc,write,save} = fixture(t);
+  const resDefault = checkAssembly(graph);
+  assert.equal(resDefault.phase, 'master');
+  assert.equal(resDefault.budget_mode, 'report');
+
+  doc.phase = 'prototype';
+  save();
+  assert.throws(() => checkAssembly(graph), /Invalid phase/);
+  doc.phase = 'master';
+
+  doc.params = { length_mm: 900 };
+  save();
+  assert.throws(() => checkAssembly(graph), /params requires family_id/);
+  doc.family_id = '';
+  save();
+  assert.throws(() => checkAssembly(graph), /Invalid family_id/);
+  doc.family_id = 'arming_sword';
+  doc.params = ['bad'];
+  save();
+  assert.throws(() => checkAssembly(graph), /Invalid params/);
+  doc.params = { length_mm: 900 };
+  doc.generator = 'missing_gen.py';
+  save();
+  assert.throws(() => checkAssembly(graph), /ENOENT/);
+  write('gen.py', '# generator\n');
+  doc.generator = 'gen.py';
+  save();
+  checkAssembly(graph);
+
+  doc.support = { surface: 'sky' };
+  save();
+  assert.throws(() => checkAssembly(graph), /Invalid support\.surface/);
+  doc.support = { surface: 'floating_socket' };
+  save();
+  assert.throws(() => checkAssembly(graph), /exception_reason/);
+  doc.support = { surface: 'none' };
+  save();
+  assert.throws(() => checkAssembly(graph), /exception_reason/);
+  doc.support = { surface: 'floating_socket', exception_reason: 'Levitation relic' };
+  save();
+  checkAssembly(graph);
+
+  doc.support = { surface: 'ground', pivot: 'middle' };
+  save();
+  assert.throws(() => checkAssembly(graph), /Invalid support\.pivot/);
+  doc.support = { surface: 'ground', pivot: 'bottom_center', contact_tolerance_mm: 0 };
+  save();
+  assert.throws(() => checkAssembly(graph), /contact_tolerance_mm/);
+  doc.support.contact_tolerance_mm = -1;
+  save();
+  assert.throws(() => checkAssembly(graph), /contact_tolerance_mm/);
+  doc.support.contact_tolerance_mm = '2';
+  save();
+  assert.throws(() => checkAssembly(graph), /contact_tolerance_mm/);
+  doc.support.contact_tolerance_mm = 2.5;
+  save();
+  checkAssembly(graph);
+
+  doc.budget_mode = 'strict';
+  save();
+  assert.throws(() => checkAssembly(graph), /Invalid budget_mode/);
+  doc.budget_mode = 'enforce';
+  save();
+  assert.throws(() => checkAssembly(graph), /enforce is allowed only when phase is optimize/);
+  doc.budget_mode = 'report';
+  doc.metrics = { tris: 250000, materials: 12, bones: 40, morphs: 20, draw_calls: 15 };
+  doc.budgets = { tris: 5000, materials: 2, draw_calls: 2 };
+  save();
+  const resMetrics = checkAssembly(graph);
+  assert.equal(resMetrics.metrics.tris, 250000);
+
+  const cli = spawnSync(process.execPath, [
+    path.resolve(import.meta.dirname, '../check-modular-assembly.mjs'), '--graph', graph
+  ], { encoding: 'utf8' });
+  assert.equal(cli.status, 0);
+  assert.match(cli.stdout, /metrics:.*tris=250000/);
+});
+
+test('FK-2: optimize phase requires master_ref, runtime GLB, runtime_sha256, and enforces budgets', t => {
+  const {root,graph,doc,write,save} = fixture(t);
+  const runtimePath = path.join(root, 'example.glb');
+  const runtimeBytes = wedge(21, 5);
+  fs.writeFileSync(runtimePath, runtimeBytes);
+  const runtimeHash = createHash('sha256').update(runtimeBytes).digest('hex');
+
+  doc.phase = 'optimize';
+  save();
+  assert.throws(() => checkAssembly(graph, runtimePath), /master_ref is required/);
+  doc.master_ref = '../escape.json';
+  save();
+  assert.throws(() => checkAssembly(graph, runtimePath), /outside graph folder/);
+  doc.master_ref = 'master_graph.json';
+  save();
+  assert.throws(() => checkAssembly(graph, runtimePath), /ENOENT/);
+  write('master_graph.json', '{}');
+  save();
+  assert.throws(() => checkAssembly(graph, runtimePath), /runtime_sha256 is required/);
+  doc.runtime_sha256 = runtimeHash;
+  save();
+  assert.throws(() => checkAssembly(graph), /Runtime GLB \(--runtime\) is required/);
+  checkAssembly(graph, undefined, { inputsOnly: true });
+  checkAssembly(graph, runtimePath);
+
+  doc.budget_mode = 'enforce';
+  doc.metrics = { tris: 5001, materials: 2, draw_calls: 2 };
+  doc.budgets = { tris: 5000, materials: 2, draw_calls: 2 };
+  save();
+  assert.throws(() => checkAssembly(graph, runtimePath), /Budget exceeded: metrics\.tris/);
+  doc.metrics.tris = 4500;
+  doc.metrics.materials = 3;
+  save();
+  assert.throws(() => checkAssembly(graph, runtimePath), /Budget exceeded: metrics\.materials/);
+  doc.metrics.materials = 2;
+  doc.metrics.draw_calls = 4;
+  save();
+  assert.throws(() => checkAssembly(graph, runtimePath), /Budget exceeded: metrics\.draw_calls/);
+  doc.metrics.draw_calls = 2;
+  save();
+  checkAssembly(graph, runtimePath);
+
+  doc.metrics.tris = 9999;
+  doc.budget_mode = 'report';
+  save();
+  checkAssembly(graph, runtimePath);
+});
+
+test('FK-2: part metadata (construction_tier, inferred, evidence_refs) and optional edge rule', t => {
+  const {graph,doc,write,save} = fixture(t);
+  const first = doc.parts[0];
+  first.role = 'blade';
+  delete first.edge;
+  save();
+  checkAssembly(graph);
+
+  first.role = 'plate';
+  first.edge = 'top';
+  save();
+  assert.throws(() => checkAssembly(graph), /edge must be left, right or both/);
+  first.edge = 'both';
+  write('blade.glb', wedge(10, 2, true));
+  save();
+  checkAssembly(graph);
+
+  first.construction_tier = 'L0';
+  save();
+  assert.throws(() => checkAssembly(graph), /Invalid construction_tier/);
+  for (const tier of ['C0', 'C1', 'C2']) {
+    first.construction_tier = tier;
+    save();
+    checkAssembly(graph);
+  }
+
+  first.inferred = 'yes';
+  save();
+  assert.throws(() => checkAssembly(graph), /Invalid inferred/);
+  first.inferred = true;
+  save();
+  checkAssembly(graph);
+
+  first.evidence_refs = 'blade.png';
+  save();
+  assert.throws(() => checkAssembly(graph), /Invalid evidence_refs/);
+  first.evidence_refs = ['../escape.png'];
+  save();
+  assert.throws(() => checkAssembly(graph, undefined, { inputsOnly: true }), /outside graph folder/);
+  first.evidence_refs = ['missing_ref.png'];
+  save();
+  checkAssembly(graph, undefined, { inputsOnly: true });
+  assert.throws(() => checkAssembly(graph), /ENOENT/);
+  first.evidence_refs = ['blade.png'];
+  save();
+  checkAssembly(graph);
+});
+
+test('FK-2: shared family generator path inside project/workspace root and null unmeasured metrics', t => {
+  const {root,graph,doc,save} = fixture(t);
+  const sharedGen = path.join(root, 'assets_source', 'generator', 'family_blade.py');
+  fs.mkdirSync(path.dirname(sharedGen), { recursive: true });
+  fs.writeFileSync(sharedGen, '# shared generator\n');
+  const outsideGen = path.join(path.dirname(root), 'escape_gen.py');
+  fs.writeFileSync(outsideGen, '# outside\n');
+  t.after(() => fs.rmSync(outsideGen, { force: true }));
+
+  fs.writeFileSync(path.join(root, 'PROJECT.md'), '# Fixture\n');
+  doc.family_id = 'arming_sword';
+  doc.generator = '../../generator/family_blade.py';
+  doc.metrics = { tris: 1200, materials: 2, bones: 0, morphs: null, draw_calls: null };
+  save();
+  const okRes = checkAssembly(graph);
+  assert.equal(okRes.metrics.draw_calls, null);
+
+  doc.metrics.draw_calls = '2';
+  save();
+  assert.throws(() => checkAssembly(graph), /Invalid metrics\.draw_calls/);
+  doc.metrics.draw_calls = -1;
+  save();
+  assert.throws(() => checkAssembly(graph), /Invalid metrics\.draw_calls/);
+  doc.metrics.draw_calls = null;
+
+  for (const badGen of ['../../../../escape_gen.py', outsideGen, 'C:\\temp\\gen.py', 'https://example.com/gen.py']) {
+    doc.generator = badGen;
+    save();
+    assert.throws(() => checkAssembly(graph), /outside allowed root|relative file path/);
+  }
+});

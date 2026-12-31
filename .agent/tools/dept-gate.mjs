@@ -296,15 +296,35 @@ if (role === 'art-audio') {
 }
 
 if (role === 'architect') {
-  const checkSyncPath = path.join(import.meta.dirname, 'check-sync.mjs');
-  const res = spawnSync(process.execPath, [checkSyncPath, '--project', projectRoot, '--json'], { encoding: 'utf8' });
-  if (res.error || res.status !== 0) {
-    let detail = res.stderr || res.stdout || 'check-sync failed';
-    try {
-      const parsed = JSON.parse(res.stdout);
-      if (Array.isArray(parsed.errors) && parsed.errors.length) detail = parsed.errors.join('; ');
-    } catch { /* ignore non-JSON fallback */ }
-    errors.push(`Architect sync check failed: ${detail}`);
+  const isStudioWorkspace = fs.existsSync(path.join(projectRoot, '.agent', 'skills')) &&
+    !fs.existsSync(path.join(projectRoot, 'PROJECT.md'));
+  if (isStudioWorkspace) {
+    warnings.push('check-sync: NOT_ASSESSED (studio workspace)');
+    const validateSkillsPath = path.join(import.meta.dirname, 'validate-skills.mjs');
+    const skillsRoot = path.join(projectRoot, '.agent', 'skills');
+    const res = spawnSync(process.execPath, [validateSkillsPath, '--root', skillsRoot, '--strict', '--general-purity', '--json'], {
+      cwd: projectRoot,
+      encoding: 'utf8'
+    });
+    if (res.error || res.status !== 0) {
+      let detail = res.stderr || res.stdout || 'validate-skills failed';
+      try {
+        const parsed = JSON.parse(res.stdout);
+        if (Array.isArray(parsed.errors) && parsed.errors.length) detail = parsed.errors.join('; ');
+      } catch { /* ignore non-JSON fallback */ }
+      errors.push(`Architect validate-skills failed: ${detail}`);
+    }
+  } else {
+    const checkSyncPath = path.join(import.meta.dirname, 'check-sync.mjs');
+    const res = spawnSync(process.execPath, [checkSyncPath, '--project', projectRoot, '--json'], { encoding: 'utf8' });
+    if (res.error || res.status !== 0) {
+      let detail = res.stderr || res.stdout || 'check-sync failed';
+      try {
+        const parsed = JSON.parse(res.stdout);
+        if (Array.isArray(parsed.errors) && parsed.errors.length) detail = parsed.errors.join('; ');
+      } catch { /* ignore non-JSON fallback */ }
+      errors.push(`Architect sync check failed: ${detail}`);
+    }
   }
 }
 

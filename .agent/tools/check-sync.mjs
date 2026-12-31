@@ -1,20 +1,40 @@
 #!/usr/bin/env node
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
-const USAGE = `Usage: node check-sync.mjs [--project <game-root>] [--json] [--help]
+const USAGE = `Usage: node check-sync.mjs [--project <game-root>] [options]
 
 Audits full-chain synchronization inside a game repository:
   - Verifies PROJECT.md, STYLE_ANCHOR.md, departments/MOC.md, and departments/registry.yaml
   - Validates relative links across MOC.md and living department specs (01..06)
   - Validates 'status: draft | locked' frontmatter on department specs
   - Ensures all owner/data_path/consumers entries in registry.yaml exist and flags [SYNC-REQUIRED]
+  - P3 data-JSON gate on changed data/**/*.json and *manifest*.json (git diff vs HEAD):
+    parses JSON, validates sibling schema (<name>.schema.json or data/<name>.schema.json)
+    using minimal JSON-Schema subset (type, required, properties, enum, additionalProperties:false),
+    and reports CONCERNS when line delta exceeds max(--json-delta-max, --json-delta-pct% of prev)
+
+Options:
+  --project <game-root>           Target game root (default: cwd)
+  --json-delta-max <lines>        Absolute line-delta threshold (default: 200)
+  --json-delta-pct <percent>      Percent of HEAD line count threshold (default: 30)
+  --json-delta-rationale <text>   Rationale allowing a line delta above threshold
+  --handoff <path>                Handoff Markdown scanned for 'json_delta_rationale:' line
+  --strict                        Turn P3 CONCERNS into errors (non-zero exit)
+  --json                          Output machine-readable JSON
+  --help, -h                      Show this help message
 `;
 
 const { values } = parseArgs({
   options: {
     project: { type: 'string', default: process.cwd() },
+    'json-delta-max': { type: 'string', default: '200' },
+    'json-delta-pct': { type: 'string', default: '30' },
+    'json-delta-rationale': { type: 'string', default: '' },
+    handoff: { type: 'string', default: '' },
+    strict: { type: 'boolean', default: false },
     json: { type: 'boolean', default: false },
     help: { type: 'boolean', short: 'h', default: false }
   },
@@ -26,9 +46,20 @@ if (values.help) {
   process.exit(0);
 }
 
+const deltaMax = Number(values['json-delta-max']);
+const deltaPct = Number(values['json-delta-pct']);
+if (!Number.isFinite(deltaMax) || deltaMax < 0 || !Number.isFinite(deltaPct) || deltaPct < 0) {
+  const msg = 'Invalid --json-delta-max or --json-delta-pct (expected non-negative numbers).';
+  if (values.json) process.stdout.write(JSON.stringify({ ok: false, errors: [msg], warnings: [] }, null, 2) + '\n');
+  else process.stderr.write(`ERROR: ${msg}\n`);
+  process.exit(2);
+}
+
 const projectRoot = path.resolve(values.project);
 const errors = [];
 const warnings = [];
+const concerns = [];
+let jsonFilesChecked = 0;
 
 const requiredCore = ['PROJECT.md', 'STYLE_ANCHOR.md', 'departments/MOC.md', 'departments/registry.yaml'];
 if (!fs.existsSync(path.join(projectRoot, 'PROJECT.md'))) {
@@ -149,6 +180,156 @@ if (fs.existsSync(stylePath)) {
   }
 }
 
+// Validate minimal JSON-Schema subset (type, required, properties, enum, additionalProperties:false).
+function matchesJsonType(val, expected) {
+  if (expected === 'null') return val === null;
+  if (expected === 'array') return Array.isArray(val);
+  if (expected === 'object') return val !== null && typeof val === 'object' && !Array.isArray(val);
+  if (expected === 'integer') return typeof val === 'number' && Number.isInteger(val);
+  if (expected === 'number') return typeof val === 'number' && Number.isFinite(val);
+  if (expected === 'string') return typeof val === 'string';
+  if (expected === 'boolean') return typeof val === 'boolean';
+  return true;
+}
+
+function deepEqual(a, b) {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) return a.length === b.length && a.every((item, i) => deepEqual(item, b[i]));
+  const ka = Object.keys(a);
+  const kb = Object.keys(b);
+  return ka.length === kb.length && ka.every(k => Object.prototype.hasOwnProperty.call(b, k) && deepEqual(a[k], b[k]));
+}
+
+function validateJsonSchema(value, schema, jsonPath, out) {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return;
+  if (schema.type !== undefined) {
+    const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+    if (!types.some(t => matchesJsonType(value, t))) {
+      out.push(`${jsonPath}: expected type ${types.join('|')}`);
+      return;
+    }
+  }
+  if (Array.isArray(schema.enum) && !schema.enum.some(opt => deepEqual(value, opt))) {
+    out.push(`${jsonPath}: value not in enum [${schema.enum.map(v => JSON.stringify(v)).join(', ')}]`);
+  }
+  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    if (Array.isArray(schema.required)) {
+      for (const reqKey of schema.required) {
+        if (!Object.prototype.hasOwnProperty.call(value, reqKey)) {
+          out.push(`${jsonPath}: missing required property '${reqKey}'`);
+        }
+      }
+    }
+    const props = schema.properties && typeof schema.properties === 'object' && !Array.isArray(schema.properties)
+      ? schema.properties
+      : null;
+    if (schema.additionalProperties === false) {
+      for (const key of Object.keys(value)) {
+        if (!props || !Object.prototype.hasOwnProperty.call(props, key)) {
+          out.push(`${jsonPath}: additional property '${key}' not allowed`);
+        }
+      }
+    }
+    if (props) {
+      for (const [key, subSchema] of Object.entries(props)) {
+        if (Object.prototype.hasOwnProperty.call(value, key)) {
+          validateJsonSchema(value[key], subSchema, `${jsonPath}.${key}`, out);
+        }
+      }
+    }
+  }
+}
+
+function countLines(text) {
+  if (!text) return 0;
+  const parts = text.split(/\r?\n/);
+  return /\r?\n$/.test(text) ? parts.length - 1 : parts.length;
+}
+
+function readRationale() {
+  if (values['json-delta-rationale'].trim()) return values['json-delta-rationale'].trim();
+  if (values.handoff) {
+    const hPath = path.resolve(values.handoff);
+    if (fs.existsSync(hPath)) {
+      const m = fs.readFileSync(hPath, 'utf8').match(/^\s*(?:[-*]\s*)?\*{0,2}json_delta_rationale\*{0,2}\s*:\s*(.+)$/im);
+      if (m && m[1].trim()) return m[1].trim();
+    }
+  }
+  return '';
+}
+
+function findSiblingSchema(rel, fullPath) {
+  if (/\.schema\.json$/i.test(rel)) return null;
+  const base = path.basename(rel, '.json');
+  const candidates = [
+    path.join(path.dirname(fullPath), `${base}.schema.json`),
+    path.join(projectRoot, 'data', `${base}.schema.json`)
+  ];
+  return candidates.find(p => fs.existsSync(p)) || null;
+}
+
+// P3: audit changed data/**/*.json and *manifest*.json against git HEAD.
+const headCheck = spawnSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: projectRoot, encoding: 'utf8' });
+if (!headCheck.error && headCheck.status === 0) {
+  const prefixRes = spawnSync('git', ['rev-parse', '--show-prefix'], { cwd: projectRoot, encoding: 'utf8' });
+  const repoPrefix = prefixRes.status === 0 ? prefixRes.stdout.trim() : '';
+  const diffRes = spawnSync('git', ['-c', 'core.quotepath=false', 'diff', '--relative', '--no-renames', '--numstat', 'HEAD', '--', '.'], {
+    cwd: projectRoot,
+    encoding: 'utf8'
+  });
+  if (!diffRes.error && diffRes.status === 0) {
+    const rationale = readRationale();
+    for (const line of diffRes.stdout.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const parts = line.split('\t');
+      if (parts.length < 3) continue;
+      const [addStr, delStr] = parts;
+      const rel = parts.slice(2).join('\t').replace(/\\/g, '/');
+      if (!/^data\/.+\.json$/i.test(rel) && !/(?:^|\/)[^/]*manifest[^/]*\.json$/i.test(rel)) continue;
+      const fullPath = path.join(projectRoot, rel);
+      if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) continue;
+      jsonFilesChecked++;
+      let parsed;
+      try {
+        parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+      } catch (err) {
+        errors.push(`${rel}: invalid JSON (${err.message})`);
+        continue;
+      }
+      const schemaPath = findSiblingSchema(rel, fullPath);
+      if (schemaPath) {
+        const schemaRel = path.relative(projectRoot, schemaPath).replace(/\\/g, '/');
+        try {
+          const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
+          const schemaErrors = [];
+          validateJsonSchema(parsed, schema, '$', schemaErrors);
+          for (const se of schemaErrors) {
+            errors.push(`${rel} (${schemaRel}): ${se}`);
+          }
+        } catch (err) {
+          errors.push(`${schemaRel}: invalid JSON schema (${err.message})`);
+        }
+      }
+      if (addStr !== '-' && delStr !== '-') {
+        const added = Number(addStr);
+        const deleted = Number(delStr);
+        const delta = added + deleted;
+        const prevRes = spawnSync('git', ['show', `HEAD:${repoPrefix}${rel}`], { cwd: projectRoot, encoding: 'utf8' });
+        const prevLines = prevRes.status === 0 ? countLines(prevRes.stdout) : 0;
+        const threshold = Math.max(deltaMax, prevLines * (deltaPct / 100));
+        if (delta > threshold && !rationale) {
+          const msg = `CONCERNS: ${rel} line delta ${delta} (+${added}/-${deleted}) exceeds threshold ${threshold} (max=${deltaMax}, ${deltaPct}% of ${prevLines} prev lines); supply --json-delta-rationale or json_delta_rationale: in handoff`;
+          concerns.push(msg);
+          if (values.strict) errors.push(msg);
+          else warnings.push(msg);
+        }
+      }
+    }
+  }
+}
+
 const ok = errors.length === 0;
 if (values.json) {
   process.stdout.write(JSON.stringify({
@@ -156,6 +337,8 @@ if (values.json) {
     ok,
     project: projectRoot,
     docsChecked: mdFiles.length,
+    jsonFilesChecked,
+    concerns,
     errors,
     warnings
   }, null, 2) + '\n');

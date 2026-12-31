@@ -569,3 +569,279 @@ test('check-sync: accepts *_gate string metadata in budgets while rejecting inva
     fs.rmSync(ws, { recursive: true, force: true });
   }
 });
+
+test('validate-skills --general-purity: widened rules, escapes, links, counts, and project exclusion', () => {
+  const ws = makeTempDir('gs-purity-');
+  try {
+    const helpRes = runNode(path.join(TOOLS_DIR, 'validate-skills.mjs'), ['--help']);
+    assert.equal(helpRes.status, 0);
+    assert.ok(helpRes.stdout.includes('purity-allow:'));
+    assert.ok(helpRes.stdout.includes('purity-example'));
+
+    const skillsDir = path.join(ws, '.agent', 'skills');
+    const genDir = path.join(skillsDir, 'general', 'sample');
+    const wfDir = path.join(ws, '.agent', 'workflows');
+    fs.mkdirSync(genDir, { recursive: true });
+    fs.mkdirSync(wfDir, { recursive: true });
+    fs.writeFileSync(path.join(skillsDir, 'README.md'), '# Skills\n', 'utf8');
+    fs.writeFileSync(path.join(skillsDir, 'general', 'README.md'), '# General\n', 'utf8');
+    fs.writeFileSync(
+      path.join(genDir, 'SKILL.md'),
+      [
+        '---',
+        'name: sample',
+        'version: "1.0.0"',
+        'released: "2026-12-31"',
+        'description: "Sample skill for purity checks. Not for production."',
+        '---',
+        '# Sample',
+        'Paths: skills-lab/foo and darking-saga and osterra.',
+        'Tiers: grade i-v, Grade III, channel r, anime-body, nano banana, vroid.',
+        'Links: [p](../../Projects/game/doc.md) and [a](../../Artist-lab/ref.md).',
+        'Bare escape without reason still flags vroid. purity-allow:',
+        'Allowed line with darking-saga. <!-- purity-allow: doc example -->',
+        'Safe prose: grade is fine and Projects/<slug>/ path mention.',
+        '```markdown purity-example',
+        'Inside example: Osterra and Nano Banana and skills-lab/bar',
+        '```',
+        '```bash',
+        'echo darking-saga',
+        '```',
+        '## Gotchas',
+        '- None.'
+      ].join('\n'),
+      'utf8'
+    );
+
+    const res = runNode(path.join(TOOLS_DIR, 'validate-skills.mjs'), [
+      '--root', skillsDir, '--strict', '--general-purity', '--json'
+    ], { env: { STUDIO_WORKSPACE: ws } });
+    assert.equal(res.status, 1);
+    const out = JSON.parse(res.stdout);
+    const entry = out.purityFindings[0];
+    assert.ok(entry && entry.count >= 12);
+    const found = new Set(entry.terms.map(t => t.toLowerCase()));
+    for (const expected of ['skills-lab/', 'darking-saga', 'osterra', 'grade i-v', 'grade iii', 'channel r', 'anime-body', 'nano banana', 'vroid', '../../projects/game/doc.md', '../../artist-lab/ref.md']) {
+      assert.ok(found.has(expected), `expected purity finding '${expected}' in ${JSON.stringify(entry.terms)}`);
+    }
+    assert.ok(!entry.findings.some(f => /grade is/i.test(f.value)));
+    assert.ok(!entry.findings.some(f => f.value === 'Osterra' || f.value === 'Nano Banana'));
+    assert.ok(entry.findings.some(f => f.line === 18 && f.value === 'darking-saga'));
+
+    const projSkillsDir = path.join(ws, 'Projects', 'demo', '.agent', 'skills');
+    const projGenDir = path.join(projSkillsDir, 'general', 'demo-skill');
+    fs.mkdirSync(projGenDir, { recursive: true });
+    fs.writeFileSync(path.join(projSkillsDir, 'README.md'), '# Project Skills\n', 'utf8');
+    fs.writeFileSync(path.join(projSkillsDir, 'general', 'README.md'), '# General\n', 'utf8');
+    fs.writeFileSync(
+      path.join(projGenDir, 'SKILL.md'),
+      `---\nname: demo-skill\nversion: "1.0.0"\nreleased: "2026-12-31"\ndescription: "Project skill example. Not for workspace."\n---\n# Demo\nMentions Darking Saga.\n## Gotchas\n- None.\n`,
+      'utf8'
+    );
+    const projRes = runNode(path.join(TOOLS_DIR, 'validate-skills.mjs'), [
+      '--root', projSkillsDir, '--strict', '--general-purity', '--json'
+    ], { env: { STUDIO_WORKSPACE: ws } });
+    assert.equal(projRes.status, 0);
+    assert.equal(JSON.parse(projRes.stdout).purityFindings.length, 0);
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('check-sync P3: data JSON parse, minimal schema subset, delta threshold, rationale, and --strict', () => {
+  const helpRes = runNode(path.join(TOOLS_DIR, 'check-sync.mjs'), ['--help']);
+  assert.equal(helpRes.status, 0);
+  for (const flag of ['--json-delta-max', '--json-delta-pct', '--json-delta-rationale', '--handoff', '--strict']) {
+    assert.ok(helpRes.stdout.includes(flag), `missing help flag ${flag}`);
+  }
+
+  const ws = makeTempDir('gs-sync-p3-');
+  const proj = path.join(ws, 'Projects', 'test-game');
+  createMinimalProject(proj);
+
+  try {
+    const itemsPath = path.join(proj, 'data', 'items.json');
+    const itemsSchemaPath = path.join(proj, 'data', 'items.schema.json');
+    const manifestPath = path.join(proj, 'assets', 'asset-manifest.json');
+    const manifestSchemaPath = path.join(proj, 'data', 'asset-manifest.schema.json');
+
+    fs.writeFileSync(itemsSchemaPath, JSON.stringify({
+      type: 'object',
+      required: ['version', 'kind'],
+      additionalProperties: false,
+      properties: {
+        version: { type: 'integer' },
+        kind: { type: 'string', enum: ['weapon', 'armor'] },
+        lines: { type: 'array' }
+      }
+    }, null, 2), 'utf8');
+    fs.writeFileSync(itemsPath, JSON.stringify({ version: 1, kind: 'weapon', lines: Array.from({ length: 10 }, (_, i) => i) }, null, 2), 'utf8');
+
+    fs.writeFileSync(manifestSchemaPath, JSON.stringify({
+      type: 'object',
+      required: ['manifest_version'],
+      properties: { manifest_version: { type: 'string' } }
+    }), 'utf8');
+    fs.writeFileSync(manifestPath, JSON.stringify({ manifest_version: '1.0' }, null, 2), 'utf8');
+
+    spawnSync('git', ['init'], { cwd: proj });
+    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: proj });
+    spawnSync('git', ['config', 'user.name', 'Test'], { cwd: proj });
+    spawnSync('git', ['add', '.'], { cwd: proj });
+    spawnSync('git', ['commit', '-m', 'init'], { cwd: proj });
+
+    // Invalid JSON fails.
+    fs.writeFileSync(itemsPath, '{broken', 'utf8');
+    let res = runNode(path.join(TOOLS_DIR, 'check-sync.mjs'), ['--project', proj, '--json']);
+    assert.equal(res.status, 1);
+    assert.ok(JSON.parse(res.stdout).errors.some(e => e.includes('invalid JSON')));
+
+    // Schema violations (type, enum, required, additionalProperties:false).
+    fs.writeFileSync(itemsPath, JSON.stringify({ version: 'one', kind: 'potion', extra: true }, null, 2), 'utf8');
+    res = runNode(path.join(TOOLS_DIR, 'check-sync.mjs'), ['--project', proj, '--json']);
+    assert.equal(res.status, 1);
+    const schemaErrs = JSON.parse(res.stdout).errors.join('\n');
+    assert.match(schemaErrs, /expected type integer/);
+    assert.match(schemaErrs, /not in enum/);
+    assert.match(schemaErrs, /additional property 'extra'/);
+
+    // Fallback data/<name>.schema.json catches *manifest*.json outside data/.
+    fs.writeFileSync(itemsPath, JSON.stringify({ version: 1, kind: 'weapon', lines: Array.from({ length: 10 }, (_, i) => i) }, null, 2), 'utf8');
+    fs.writeFileSync(manifestPath, JSON.stringify({ wrong: true }, null, 2), 'utf8');
+    res = runNode(path.join(TOOLS_DIR, 'check-sync.mjs'), ['--project', proj, '--json']);
+    assert.equal(res.status, 1);
+    assert.ok(JSON.parse(res.stdout).errors.some(e => e.includes("missing required property 'manifest_version'")));
+
+    // Large line delta triggers CONCERNS warning (exit 0) and fails with --strict.
+    fs.writeFileSync(manifestPath, JSON.stringify({ manifest_version: '1.0' }, null, 2), 'utf8');
+    fs.writeFileSync(itemsPath, JSON.stringify({ version: 1, kind: 'armor', lines: Array.from({ length: 240 }, (_, i) => i) }, null, 2), 'utf8');
+    res = runNode(path.join(TOOLS_DIR, 'check-sync.mjs'), ['--project', proj, '--json']);
+    assert.equal(res.status, 0);
+    const warnOut = JSON.parse(res.stdout);
+    assert.equal(warnOut.concerns.length, 1);
+    assert.ok(warnOut.warnings.some(w => w.includes('CONCERNS:')));
+
+    res = runNode(path.join(TOOLS_DIR, 'check-sync.mjs'), ['--project', proj, '--strict', '--json']);
+    assert.equal(res.status, 1);
+    assert.ok(JSON.parse(res.stdout).errors.some(e => e.includes('CONCERNS:')));
+
+    // Rationale via flag clears CONCERNS even in --strict mode.
+    res = runNode(path.join(TOOLS_DIR, 'check-sync.mjs'), ['--project', proj, '--strict', '--json-delta-rationale', 'Bulk weapon import', '--json']);
+    assert.equal(res.status, 0);
+    assert.equal(JSON.parse(res.stdout).concerns.length, 0);
+
+    // Rationale via handoff file clears CONCERNS.
+    const handoff = path.join(ws, 'handoff.md');
+    fs.writeFileSync(handoff, 'Status: VERIFIED\njson_delta_rationale: Approved data expansion\n', 'utf8');
+    res = runNode(path.join(TOOLS_DIR, 'check-sync.mjs'), ['--project', proj, '--strict', '--handoff', handoff, '--json']);
+    assert.equal(res.status, 0);
+    assert.equal(JSON.parse(res.stdout).concerns.length, 0);
+
+    // Percentage threshold wins when prevLines * pct/100 > max (1000 prev lines, 30% = 300).
+    const bigPath = path.join(proj, 'data', 'big.json');
+    fs.writeFileSync(bigPath, JSON.stringify(Array.from({ length: 1000 }, (_, i) => i), null, 2) + '\n', 'utf8');
+    fs.writeFileSync(itemsPath, JSON.stringify({ version: 1, kind: 'weapon', lines: Array.from({ length: 10 }, (_, i) => i) }, null, 2), 'utf8');
+    spawnSync('git', ['add', '.'], { cwd: proj });
+    spawnSync('git', ['commit', '-m', 'add big'], { cwd: proj });
+    fs.writeFileSync(bigPath, JSON.stringify(Array.from({ length: 1250 }, (_, i) => i), null, 2) + '\n', 'utf8');
+    res = runNode(path.join(TOOLS_DIR, 'check-sync.mjs'), ['--project', proj, '--strict', '--json']);
+    assert.equal(res.status, 0);
+    fs.writeFileSync(bigPath, JSON.stringify(Array.from({ length: 1320 }, (_, i) => i), null, 2) + '\n', 'utf8');
+    res = runNode(path.join(TOOLS_DIR, 'check-sync.mjs'), ['--project', proj, '--strict', '--json']);
+    assert.equal(res.status, 1);
+
+    // Staged new data JSON exceeding threshold triggers CONCERNS.
+    const newPath = path.join(proj, 'data', 'new.json');
+    fs.writeFileSync(newPath, JSON.stringify(Array.from({ length: 220 }, (_, i) => i), null, 2) + '\n', 'utf8');
+    spawnSync('git', ['add', 'data/new.json'], { cwd: proj });
+    fs.writeFileSync(bigPath, JSON.stringify(Array.from({ length: 1000 }, (_, i) => i), null, 2) + '\n', 'utf8');
+    res = runNode(path.join(TOOLS_DIR, 'check-sync.mjs'), ['--project', proj, '--strict', '--json']);
+    assert.equal(res.status, 1);
+    assert.ok(JSON.parse(res.stdout).concerns.some(c => c.includes('data/new.json')));
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('dept-gate architect: studio workspace runs validate-skills purity and marks check-sync NOT_ASSESSED', () => {
+  const ws = makeTempDir('gs-arch-ws-');
+  try {
+    const skillsDir = path.join(ws, '.agent', 'skills');
+    const genDir = path.join(skillsDir, 'general', 'clean');
+    const handoffDir = path.join(ws, '.agent-runs', 'handoffs');
+    fs.mkdirSync(genDir, { recursive: true });
+    fs.mkdirSync(handoffDir, { recursive: true });
+    fs.writeFileSync(path.join(skillsDir, 'README.md'), '# Skills\n', 'utf8');
+    fs.writeFileSync(path.join(skillsDir, 'general', 'README.md'), '# General\n', 'utf8');
+    fs.writeFileSync(
+      path.join(genDir, 'SKILL.md'),
+      `---\nname: clean\nversion: "1.0.0"\nreleased: "2026-12-31"\ndescription: "Clean general skill. Not for projects."\n---\n# Clean\n\n## Gotchas\n- None.\n`,
+      'utf8'
+    );
+    const handoff = path.join(handoffDir, '99-arch.md');
+    fs.writeFileSync(
+      handoff,
+      `Status: VERIFIED\nEvidence: [confirmed] .agent/skills/general/clean/SKILL.md#L1\nMeasurements: (none)\nNotes / Risks: studio workspace check.\n`,
+      'utf8'
+    );
+
+    let res = runNode(path.join(TOOLS_DIR, 'dept-gate.mjs'), [
+      '--role', 'architect', '--project', ws, '--handoff', handoff, '--json'
+    ], { env: { STUDIO_WORKSPACE: ws } });
+    assert.equal(res.status, 0);
+    const passOut = JSON.parse(res.stdout);
+    assert.equal(passOut.status, 'VERIFIED');
+    assert.ok(passOut.warnings.some(w => w.includes('check-sync: NOT_ASSESSED (studio workspace)')));
+
+    fs.appendFileSync(path.join(genDir, 'SKILL.md'), '\nLeaks darking-saga.\n', 'utf8');
+    res = runNode(path.join(TOOLS_DIR, 'dept-gate.mjs'), [
+      '--role', 'architect', '--project', ws, '--handoff', handoff, '--json'
+    ], { env: { STUDIO_WORKSPACE: ws } });
+    assert.equal(res.status, 1);
+    const failOut = JSON.parse(res.stdout);
+    assert.equal(failOut.status, 'BLOCKED');
+    assert.ok(failOut.warnings.some(w => w.includes('check-sync: NOT_ASSESSED (studio workspace)')));
+    assert.ok(failOut.errors.some(e => e.includes('validate-skills failed')));
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('validate-skills --general-purity: catches FK-<n> producer packet labels case-insensitively', () => {
+  const ws = makeTempDir('gs-purity-fk-');
+  try {
+    const skillsDir = path.join(ws, '.agent', 'skills');
+    const genDir = path.join(skillsDir, 'general', 'sample');
+    fs.mkdirSync(genDir, { recursive: true });
+    fs.writeFileSync(path.join(skillsDir, 'README.md'), '# Skills\n', 'utf8');
+    fs.writeFileSync(path.join(skillsDir, 'general', 'README.md'), '# General\n', 'utf8');
+    fs.writeFileSync(
+      path.join(genDir, 'SKILL.md'),
+      [
+        '---',
+        'name: sample',
+        'version: "1.0.0"',
+        'released: "2026-12-31"',
+        'description: "Sample skill for FK label check. Not for production."',
+        '---',
+        '# Sample',
+        'References FK-2 and fk-14 packet labels.',
+        'Allowed FK-9 note. <!-- purity-allow: example -->',
+        'Safe token: FK-abc and AFK-1 are ignored.',
+        '## Gotchas',
+        '- None.'
+      ].join('\n'),
+      'utf8'
+    );
+    const res = runNode(path.join(TOOLS_DIR, 'validate-skills.mjs'), [
+      '--root', skillsDir, '--strict', '--general-purity', '--json'
+    ], { env: { STUDIO_WORKSPACE: ws } });
+    assert.equal(res.status, 1);
+    const out = JSON.parse(res.stdout);
+    const entry = out.purityFindings[0];
+    assert.equal(entry.count, 2);
+    assert.deepEqual(entry.terms, ['FK-2', 'fk-14']);
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
