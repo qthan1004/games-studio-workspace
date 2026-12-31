@@ -1,7 +1,7 @@
 ---
 name: design-system
-version: "1.0.0"
-released: "2026-12-25"
+version: "1.1.0"
+released: "2026-12-28"
 description: >
   Governs Layer 0 Visual Design System tokens (data/design-tokens.json) using a 2-tier
   Figma-style hierarchy (ip_base_tokens + project_override_tokens) across 2D prompts,
@@ -33,12 +33,16 @@ Lock canonical color, material, and UI tokens in `data/design-tokens.json` align
 | Consumer | Contract Driven by `data/design-tokens.json` | Verification Gate |
 |---|---|---|
 | **1. 2D Prompt Compiler** | Injects exact `hex` swatches and material descriptors by `token_id` into per-part generation prompts. | Prompt audit confirms `token_id` match; zero ungrounded color adjectives. |
-| **2. Automated Color QA** | Measures single-material Tier-1 parts deterministically in **`CIELAB ΔE` / `HSV`** against target token envelopes. | Rejects off-ramp parts before assembly; eliminates subjective eye-balling. |
+| **2. Automated Color QA** | Sample each material region on the actual component in a documented color space and light setup. | Record mask, sample count, resolved token value, ΔE method and tolerance. Missing coverage yields `NOT_ASSESSED`. |
 | **3. 3D `RGBA` Master Shader** | Separates identity from grade via channel masks driven by Material Instances (`0` repainted textures). | `R` = invariant faction cloth/heraldry; `G` = primary grade metal/leather; `B` = secondary grade trim/inlay; `A` = cavity AO / ink shadow. |
 | **4. UI Stylesheets** | Generates engine theme variables (`.uss` / CSS / theme resources) directly from semantic & override tokens. | WCAG contrast check (`>= 4.5:1` body text, `>= 3:1` HUD icons/glyphs). |
 | **5. Doc & Reference Portals** | Renders live swatch cards and material grade tables straight from `data/design-tokens.json`. | Zero manually copied hex tables in Markdown/HTML portals ([`../sync/SKILL.md`](../sync/SKILL.md)). |
 
 ## Cross-Skill Integration
+
+- Define each component by function and volume first. Map one or more surface regions to tokens. Components can share a shader while retaining independent source geometry and sockets. A color boundary alone creates no component.
+- Resolve aliases and project overrides before generating prompts or shader uniforms. Reject cycles and missing references. Change a value while keeping its key fixed in a test copy and verify every affected consumer updates.
+- Store the asset ID, source hash, token revision, camera, light and region overlay with each color result. Exclude the background, outlines and specular highlights from diffuse samples. Inspect emission and ink separately. A palette swatch or unrelated sample only tests the palette.
 
 - Pair token-bound part generation with [`../modular-asset-gen/SKILL.md`](../modular-asset-gen/SKILL.md) and [`../../roles/art-audio/SKILL.md`](../../roles/art-audio/SKILL.md).
 - Keep creative tone and `lexical_guard:` isolated per game via [`../taste/SKILL.md`](../taste/SKILL.md) and `STYLE_ANCHOR.md`.

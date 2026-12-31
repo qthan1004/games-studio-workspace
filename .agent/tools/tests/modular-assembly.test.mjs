@@ -1,0 +1,200 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { crc32, deflateSync } from 'node:zlib';
+import { createHash } from 'node:crypto';
+import { checkAssembly, rasterInfo } from '../check-modular-assembly.mjs';
+
+function image(color) {
+  function chunk(type, data) {
+    const bytes = Buffer.alloc(12 + data.length);
+    bytes.writeUInt32BE(data.length);
+    bytes.write(type,4);
+    data.copy(bytes,8);
+    bytes.writeUInt32BE(crc32(bytes.subarray(4,-4)),bytes.length - 4);
+    return bytes;
+  }
+  const pixels = Buffer.alloc(16 * 65, color);
+  for (let i = 0; i < pixels.length; i += 65) pixels[i] = 0;
+  return Buffer.concat([
+    Buffer.from('89504e470d0a1a0a','hex'),
+    chunk('IHDR', Buffer.from('00000010000000100806000000','hex')),
+    chunk('IDAT', deflateSync(pixels)), chunk('IEND', Buffer.alloc(0))
+  ]);
+}
+
+// Two rectangular cross sections joined by triangles. The thickness tapers in Z.
+function wedge(depth, tip, beveled = false) {
+  const positions = [];
+  const contour = beveled ? [[-1,0], [0,-1], [1,0], [0,1]] : [[-1,-1], [1,-1], [1,1], [-1,1]];
+  for (const [y, thickness] of [[0, depth], [1, tip]]) {
+    for (const [x, z] of contour) {
+      positions.push(x * 0.01, y, z * thickness / 2000);
+    }
+  }
+  const indices = [0,1,2, 0,2,3, 4,6,5, 4,7,6];
+  for (let i = 0; i < 4; i++) {
+    const next = (i + 1) % 4;
+    indices.push(i, i+4, next, next, i+4, next+4);
+  }
+  const bin = Buffer.concat([Buffer.from(new Float32Array(positions).buffer), Buffer.from(indices)]);
+  const doc = {
+    asset: {version:'2.0'}, scene:0, scenes:[{nodes:[0]}], nodes:[{mesh:0}],
+    meshes:[{primitives:[{attributes:{POSITION:0}, indices:1}]}],
+    buffers:[{byteLength:bin.length}],
+    bufferViews:[{buffer:0,byteLength:96},{buffer:0,byteOffset:96,byteLength:36}],
+    accessors:[
+      {bufferView:0,type:'VEC3',componentType:5126,count:8,min:[-0.01,0,-depth/2000],max:[0.01,1,depth/2000]},
+      {bufferView:1,type:'SCALAR',componentType:5121,count:36}
+    ]
+  };
+  const json = JSON.stringify(doc);
+  const chunk = Buffer.from(json.padEnd(Math.ceil(json.length / 4) * 4));
+  const length = 28 + chunk.length + bin.length;
+  const header = Buffer.from(new Uint32Array([0x46546c67,2,length,chunk.length,0x4e4f534a]).buffer);
+  return Buffer.concat([header,chunk,Buffer.from(new Uint32Array([bin.length,0x004e4942]).buffer),bin]);
+}
+
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'assembly-'));
+  t.after(() => fs.rmSync(root, {recursive:true,force:true}));
+  const dir = path.join(root,'assets_source','weapons','example');
+  fs.mkdirSync(dir,{recursive:true});
+  const graph = path.join(dir,'assembly_graph.json');
+  const write = (name, data) => fs.writeFileSync(path.join(dir,name), data);
+  const parts = ['blade','guard'].map((role, i) => {
+    const source = role + '.glb';
+    write(source,wedge(10 + i, 2 + i));
+    return {part_id:role,role:i === 0 ? 'plate' : role,source,thickness_profile:[0,0.5,1].map(position => ({
+      position,width_mm:20,thickness_mm:10 + i - position * 8,profile:'rectangular'
+    }))};
+  });
+  const evidence = {
+    isolated_views:['blade.png','guard.png'], exploded_view:'exploded.png',
+    assembled_views:['a.png','b.png','c.png','d.png'], native_view:'native.png'
+  };
+  for (const [index,name] of Object.values(evidence).flat().entries()) {
+    write(name,image(index + 1));
+  }
+  const doc = {asset_id:'example',category:'weapons',mode:'3d',parts,evidence,
+    modules:[{module_id:'head',parts:['blade','guard']}]};
+  const save = () => write('assembly_graph.json',JSON.stringify(doc));
+  save();
+  return {root,graph,write,save,doc};
+}
+
+test('checks triangle sections against declared measurements and rejects unexplained flat extrusions', t => {
+  const {graph,doc,write,save} = fixture(t);
+  checkAssembly(graph);
+  write('blade.glb', wedge(10,10));
+  assert.throws(() => checkAssembly(graph), /thickness_mm/);
+  const blade = doc.parts[0];
+  for (const sample of blade.thickness_profile) sample.thickness_mm = 10;
+  save();
+  assert.throws(() => checkAssembly(graph), /constant_section_reason/);
+  blade.constant_section_reason = 'Sheet cut from a single rolled plate';
+  save();
+  checkAssembly(graph);
+  write('guard.glb',wedge(10,10));
+  assert.throws(() => checkAssembly(graph), /duplicate|shared/i);
+  const reexport = wedge(10,10);
+  reexport.set([1,2,0], reexport.length - 36);
+  write('guard.glb',reexport);
+  assert.throws(() => checkAssembly(graph), /Duplicate part geometry/);
+});
+
+test('rejects bad PNG CRC and invalid compressed payload with correct CRC', () => {
+  const bytes = image(30);
+  const idat = bytes.indexOf('IDAT');
+  bytes[idat + 4] = 0;
+  assert.throws(() => rasterInfo(bytes,'bad.png'), /CRC/);
+  const end = idat + 4 + bytes.readUInt32BE(idat - 4);
+  bytes.writeUInt32BE(crc32(bytes.subarray(idat, end)), end);
+  assert.throws(() => rasterInfo(bytes,'broken.png'));
+});
+
+test('measures blade bevels across X even when rectangular geometry tapers along Y', t => {
+  const {graph,doc,write,save} = fixture(t);
+  const blade = doc.parts[0];
+  blade.role = 'blade';
+  blade.edge = 'both';
+  save();
+  assert.throws(() => checkAssembly(graph), /edge ratio/);
+  write('blade.glb',wedge(10,2,true));
+  const middle = checkAssembly(graph).parts[0].measurements[1];
+  assert.ok(Math.abs(middle.left_edge_mm - 0.6) < 1e-5);
+  assert.ok(Math.abs(middle.right_edge_mm - 0.6) < 1e-5);
+  blade.edge_max_ratio = 0.2;
+  save();
+  assert.throws(() => checkAssembly(graph), /edge_ratio_reason/);
+  blade.edge_ratio_reason = 'Thin ground edge in the approved reference';
+  save();
+  checkAssembly(graph);
+});
+
+test('2D needs independent source files, valid references and visual evidence, no geometry', t => {
+  const {graph,doc,save,write} = fixture(t);
+  doc.mode = '2d';
+  doc.canonical_canvas = [32,32];
+  for (const part of doc.parts) {
+    delete part.thickness_profile;
+    part.source = part.part_id + '.png';
+  }
+  save();
+  checkAssembly(graph);
+  write('guard.png',image(1));
+  assert.throws(() => checkAssembly(graph), /duplicate|shared/i);
+  doc.parts[1].source = '../outside.png';
+  save();
+  assert.throws(() => checkAssembly(graph), /outside|relative/);
+  delete doc.mode;
+  save();
+  assert.throws(() => checkAssembly(graph), /mode/);
+});
+
+test('art gate follows canonical runtime to graph and checks unrelated GLB headers', t => {
+  const {root,doc,save} = fixture(t);
+  const runtime = 'assets/weapons/example/example.glb';
+  fs.mkdirSync(path.dirname(path.join(root,runtime)),{recursive:true});
+  const bake = wedge(21,5);
+  doc.runtime_sha256 = createHash('sha256').update(bake).digest('hex');
+  save();
+  fs.writeFileSync(path.join(root,runtime),bake);
+  fs.writeFileSync(path.join(root,'bad.glb'),'x');
+  const handoff = path.join(root,'handoff.md');
+  fs.writeFileSync(handoff,'Status: VERIFIED\nEvidence: confirmed '+runtime+'\nMeasurements: parts 0 -> 2\nNotes: fixture');
+  const gate = touched => {
+    const run = spawnSync(process.execPath,[path.resolve(import.meta.dirname,'../dept-gate.mjs'),
+      '--role','art-audio','--project',root,'--handoff',handoff,'--touched',touched,'--json'],
+      {encoding:'utf8',env:{...process.env,STUDIO_WORKSPACE:root}});
+    return JSON.parse(run.stdout);
+  };
+  assert.equal(gate(runtime).ok,true);
+  assert.equal(gate(runtime).visualReview,'NOT_ASSESSED');
+  fs.writeFileSync(path.join(root,'PROJECT.md'),'paths:\n  asset_root: "renders/"\n');
+  fs.mkdirSync(path.join(root,'renders/weapons/example'), {recursive:true});
+  const custom = 'renders/weapons/example/example.glb';
+  fs.writeFileSync(path.join(root,custom),bake);
+  assert.equal(gate(custom).ok,true);
+  fs.writeFileSync(path.join(root,runtime),wedge(10,2));
+  assert.match(gate(runtime).errors.join(), /copy of one part/);
+  fs.writeFileSync(path.join(root,runtime),wedge(22,5));
+  assert.match(gate(runtime).errors.join(), /runtime_sha256/);
+  fs.writeFileSync(path.join(root,runtime),bake);
+  delete doc.evidence;
+  save();
+  assert.equal(gate(runtime).status,'NOT_ASSESSED');
+  assert.equal(gate(runtime).ok,false);
+  assert.equal(gate(custom).ok,false);
+  assert.equal(gate('assets_source/weapons/example/a.png').ok,false);
+  assert.equal(gate('assets_source/weapons/example/assembly_graph.json').ok,false);
+  assert.equal(gate('bad.glb').ok,false);
+  assert.equal(gate('missing.glb').ok,false);
+  fs.writeFileSync(path.join(root,'bad.png'), Buffer.from('89504e470d0a1a0a0000000d4948445200000003000000050806','hex'));
+  fs.writeFileSync(path.join(root,'bad.webp'), Buffer.from('524946460d000000574542505650384c0000000000','hex'));
+  assert.equal(gate('bad.png').ok,false);
+  assert.equal(gate('bad.webp').ok,false);
+});

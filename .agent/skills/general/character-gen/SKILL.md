@@ -1,9 +1,9 @@
 ---
 name: character-gen
-version: "1.0.0"
-released: "2026-11-21"
+version: "1.1.0"
+released: "2026-12-28"
 description: >
-  Engine-agnostic character and visual asset production pipeline using either verified open
+  Engine-agnostic character and visual asset production pipeline using approved modular sources, licensed parametric bases, verified open
   web rigs/models with retargeted animations or Nano Banana multi-angle generation (1 front
   face -> 10-20 angles, then 1 front body -> 10-20 angles). Not for core physics code (use engineer).
 ---
@@ -14,7 +14,7 @@ Produce authentic, consistent game characters (never crude primitive stick/cylin
 
 ## Choose the Right Production Track
 
-Lock character skin/face SDF ramps, ink weight, and faction (`Channel R`) vs. grade (`Channel G/B`) tokens in `data/design-tokens.json` via [`../design-system/SKILL.md`](../design-system/SKILL.md) first, and pair modular outfits/hair/gear via [`../modular-asset-gen/SKILL.md`](../modular-asset-gen/SKILL.md) (`CC0` humanoid base + `6-8` soft archetype bodies + rigid bone-socket props, keeping `assets_source/` layered and runtime `.glb` consolidated to `<= 1-2` draw calls).
+Lock character skin/face SDF ramps, ink weight, and faction (`Channel R`) vs. grade (`Channel G/B`) tokens in `data/design-tokens.json` via [`../design-system/SKILL.md`](../design-system/SKILL.md) first. Plan independent outfit, hair and gear components with [modular-asset-gen](../modular-asset-gen/SKILL.md). Preserve continuous anatomy and size the number of body presets to proven reuse. Follow the [character workflow](../../../workflows/multi-view-character.md) for parametric imports, rig checks and expression coverage.
 
 1. **Track A — Sourced Open-License Rig/Model + Engine Animation:**
    - Fetch verified open-license (`CC0`, `CC-BY`, `MIT`) character assets from trusted repositories (e.g., VRoid/VRM `.vrm` anime humanoids, `.glb` skeletal characters, or open Spine/2D rigs).
@@ -24,6 +24,8 @@ Lock character skin/face SDF ramps, ink weight, and faction (`Channel R`) vs. gr
    - Use whenever generating custom characters, directional 2.5D sprites, or 3D modeling/texture reference sheets so identity **never drifts across camera angles or frames**:
      - **Rule 1 — Face First (`1 Front -> 10..20 Angles`):** Generate **1 straight-on front face (`0°`)** hero anchor locking eye shape, iris highlights, hair locks, line weight, and shading. Once locked, generate **`10–20` directional head/face views** from all yaw/pitch angles (`0°` through `360°` + isometric/elevated pitch) conditioned on that exact front face.
      - **Rule 2 — Body Second (`1 Front -> 10..20 Angles`):** Conditioned on the locked Face Anchor, generate **1 straight-on front full-body (`0°`)** anchor locking exact proportions (e.g., `1:7` non-chibi anime), attire, and footwear. Then generate **`10–20` directional full-body views** matching all `360°` yaw/pitch angles as the canonical consistency dataset before cutting animation poses or engine atlases.
+
+3. **Track C — Parametric base study.** Record upstream version, code and data licenses separately, asset hashes, parameter values and export options. Evaluate one authorized base against the art direction, joint map, active expressions and project triangle budget before choosing it. Use its reproducible preset and section measurements as a method even when its output cannot ship.
 
 ## Engine-Agnostic Integration Contract
 
@@ -38,6 +40,9 @@ Lock character skin/face SDF ramps, ink weight, and faction (`Channel R`) vs. gr
 
 - **True Alpha & Clean Edges:** Strip solid neutral studio backgrounds into clean RGBA alpha; reject baked grey-white checkerboards, cropped feet/hair tips, or baked UI text.
 - **Locked Identity Check:** Compare `45°`, `90°`, and `180°` views side-by-side against the `0°` anchor — hair parting, asymmetric accessories, and outfit hemlines must match across all `10–20` angles.
+
+- **Real deformation:** Inspect the exported rig in the target importer. Check required socket names and parents, weight sums, influence limits, constraints, morphs and posed garment clearance. Retarget an actual clip, sample foot contacts, and verify a deliberately slipped test clip fails. Synthetic rig math only verifies the helper.
+- **Appearance:** Fit hair, coat, armor and props separately using isolated and exploded views. Check soft sleeves at two body proportions when claiming reuse. Verify neutral clay, face lighting and identity at gameplay size before batching.
 
 ## Gotchas
 

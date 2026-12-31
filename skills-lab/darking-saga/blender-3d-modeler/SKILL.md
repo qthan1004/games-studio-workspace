@@ -1,10 +1,10 @@
 ---
 name: blender-3d-modeler
-version: "0.7.0"
-released: "2026-12-03"
+version: "0.8.0"
+released: "2026-12-28"
 description: >
   Executes Stage-2 Blender 5.3+ 3D modeling using the Universal 5-Stage LEGO Heavy-First
-  Workflow: 2D decomposition & manifest audit, heavy high-poly per-piece generation (Tripo
+  Workflow: component planning & manifest audit, heavy high-poly per-piece generation (Tripo
   v3.1 HD + precision Quad/Curve/SubD), 1:1 per-piece match loops, schema-driven LEGO
   assembly, and deferred LOD/Atlas Unity QA for 48-unit 60 FPS battles. Not for 2D concepts
   (use srpg-concept-previs) or C#.
@@ -12,7 +12,7 @@ description: >
 
 # Stage-2 Blender 3D Modeler & Tech-Art Pipeline (`Osterra Chronicles: Darking Saga`)
 
-> **Status (`v0.7.0` — ON HOLD):** Paused by Director decision on `2026-12-03`. Keep Stage-1 `srpg-concept-previs` active; do NOT execute or promote this 3D modeling skill until explicitly reopened.
+> **Status (`v0.8.0` — ON HOLD):** Paused by Director decision on `2026-12-03`. Keep Stage-1 `srpg-concept-previs` active; do NOT execute or promote this 3D modeling skill until explicitly reopened.
 
 Convert locked Stage-1 Seinen blueprints (`srpg-concept-previs`) into `URP SRP Batcher`-ready `.glb` / `.fbx` assets sustaining **48 active units at 60 FPS** on **`11 Master Rigs`** (`9–12` ceiling). *(Skip character 3D if using Track B `2.5D Spine`.)*
 
@@ -36,18 +36,19 @@ Convert locked Stage-1 Seinen blueprints (`srpg-concept-previs`) into `URP SRP B
 
 Applies uniformly to **Characters/Monsters**, **Weapons/Props**, **Architectures/Environments**, and **Modular Trees/Foliage** (roots, trunks, major boughs, twigs, canopy clusters, moss/rocks):
 
-1. **2D Inspection, LEGO Decomposition & Feasibility Audit:**
+1. **2D Inspection, component planning & Feasibility Audit:**
    - Inspect locked Stage-1 sheets (`4A`, `3A`, `3B`, `Hair 4-View`, `Face Anchor`) and apply cross-sheet reconciliation rules (e.g., `Hair 4-View` + `Medieval v5` strand flow paired with `4A` compact `~6–8 cm` nape tail & strap wrap).
-   - Audit every piece for **Material Sufficiency** (can it receive its own clean `MAT_*`?) and **Mesh Feasibility** (any self-occluding or blob-prone feature must be split smaller).
+   - Follow the [assembly graph](../../../.agent/workflows/modular-asset-assembly.md). Define each component by function and fit. Preserve independent sources, complete contacts and local section profiles. Share materials across pieces as needed. Reject cut-up masters and uniform extrusion of assembled outlines.
    - Lock the plan in `manifests/<asset_id>_lego.json` (`parts[]`, `materialSchema`, `layoutSchema`, initial `status: "pending"`).
 2. **Heavy High-Poly Per-Piece Generation:**
    - Build **one piece at a time** at full **Heavy High-Poly Master** resolution (`Tripo v3.1 HD` for sculpted organic parts; precision `Quad/Curve/SubD` modeling for straps, buckles, rings, blades, trims).
    - **Never decimate prematurely** during piece construction; preserve crisp silhouette, bevels, and smooth shading first.
 3. **1:1 Per-Piece Match & Redo Loop:**
-   - Render the isolated high-poly piece from the exact orthographic/reference angles of its 2D cutout (`0°`, `90°`, `180°`, `270°` as applicable).
+   - Render the isolated high-poly piece from the exact orthographic/reference angles of its independently authored 2D sheet (`0°`, `90°`, `180°`, `270°` as applicable).
    - Compare `1:1` against the 2D reference. If misaligned, malformed, or muddy, **redo/fix that piece immediately** and re-render; advance only once `status == "matched"`.
 4. **Schema-Driven LEGO Assembly (`High-Poly Master`):**
    - Only when **100% of pieces** reach `"matched"`, mount them automatically via `layoutSchema` (`coordinateConvention`, `surface_offset_mm`, bone-parented `Socket_*` empties, `keepOutZones`) into a **High-Poly Complete Master `.blend`** (`scale == (1,1,1)`, `-Y` Front, `+Z` Up).
+   - Measure local width, depth, bevels, wall thickness and taper on real sections. Test grip and socket fit. Remove each piece, inspect hidden contacts and restore it. Review exploded, clay, emission-off and final three-quarter views plus native gameplay scale.
    - Verify full multi-angle renders (`0° / 90° / 180° / 270°`) and NPR ink-outline continuity before touching triangle counts.
 5. **Deferred Performance Normalization & Unity QA:**
    - After High-Poly Master sign-off, run Quad retopo / decimate (`tripo_smart_low_poly_model` or `QuadriFlow`), cull occluded inner faces (`no skin poke-through`), bake **`1` unified Atlas** (`Albedo` + `ORM`, `<= 15k tris` Hero / `<= 7k tris` Creep), transfer `Top <= 4` bone weights (`KDTree`), keep weapons detached at `(0,0,0)` on `Socket_Hand_R`, and pass `qa_unity_export.py v0.2.0`.
@@ -58,6 +59,8 @@ Applies uniformly to **Characters/Monsters**, **Weapons/Props**, **Architectures
 "<BLENDER_EXE>" --background "exports/<hero>.blend" --python "scripts/qa_unity_export.py" -- --budget-tris 15000 --max-materials 1 --json
 ```
 - Pass criteria: `ok == true`, `total_tris <= budget`, `material_count <= 1`, `scale == (1,1,1)`, `rotation == (0,0,0)`, `non_manifold_edges == 0`, **`unparented_sockets == []`**. Use `--ignore-studio` inside workshop `.blend` scenes.
+
+- Independently verify required socket names and bone parents, normalized weights and actual animation contacts. Confirm post-import constraints, triangle count, primitive count, visible passes and draw calls in a Unity frame capture. Missing measurements remain `NOT_ASSESSED`.
 
 ## Gotchas
 

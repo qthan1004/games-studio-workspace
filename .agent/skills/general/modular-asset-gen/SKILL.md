@@ -1,47 +1,35 @@
 ---
 name: modular-asset-gen
-version: "1.0.0"
-released: "2026-12-25"
+version: "2.0.0"
+released: "2026-12-28"
 description: >
-  Enforces Bottom-Up modular asset production (Layer 0 Tokens -> Icon/Seed -> Atomic Material
-  Parts -> Sub-Assembly Modules -> Complete 2D/3D Assets) for weapons, armor, props, and
-  characters, banning retroactive Whole -> Split carving. Not for defining color/material
-  tokens (use design-system) or gameplay physics (use engineer).
+  Build independent functional parts, fit modules and verify assembled weapons, armor,
+  props, creatures and characters in 2D or 3D. Use for local shape, thickness, fit and
+  disassembly checks. Not for palette definition (design-system) or physics (engineer).
 ---
 
-# Bottom-Up Modular Asset Production (`2D -> 3D`)
+# Bottom-up modular asset production
 
-Produce reusable, kitbash-ready weapons, armor, props, and characters strictly **bottom-up** from token-bound parts to consolidated runtime assets. Follow [`../../../workflows/modular-asset-assembly.md`](../../../workflows/modular-asset-assembly.md) for directory layout, `assembly_graph.json`, and step checklists.
+Use the [assembly workflow](../../../workflows/modular-asset-assembly.md) for the graph, geometry checks and proof files. Complete one representative asset through runtime review before batching its family.
 
-## Bottom-Up Direction Law (Ban `Whole -> Retroactive Split`)
+## Construction order
 
-Permanently ban generating a flattened whole painting or monolithic 3D mesh and carving parts afterward via color thresholds or masks (which bites shared ink borders, leaves missing occluded geometry, and punches alpha holes). Build strictly in one direction:
+1. **Brief.** Lock [tokens](../design-system/SKILL.md), scale, camera and distinguishing features. Use the icon, turnaround or approved concept for proportions and style. Keep it outside the production layers and meshes.
+2. **Blueprint.** Identify functional parts, their hidden extent, mating faces, pivots, clearance and local profiles. Name the features an artist should still recognize in an untextured three-quarter view. Author `assembly_graph.json` before generating any source.
+3. **Independent parts.** Give each generator or artist one component brief with its own dimensions, section drawings, contacts, visible and hidden surfaces, material regions and exclusions. Render or model it alone. Preserve a complete editable source and isolated proof before adding neighbors. A component may span several materials. Two steel components with different functions retain separate sources.
+4. **Modules.** Assemble accepted parts by socket or local transform. Inspect an exploded view, remove each component, check exposed contacts, then reinstall it without redrawing or remeshing its neighbors. Check a second pose for hinges, grips and deforming joints. Save modules before full assembly.
+5. **Assembly.** Verify scale, readability, negative space and movement against calibrated views and the actual game camera. Keep the layered master under `assets_source/`. Bake only verified copies, reopen them and repeat the visual checks.
+6. **Runtime.** Target one or two measured draw calls per consolidated asset within project budgets. Record the engine, render pass, visible instances and frame capture. Preserve required animation, sockets, morphs and material behavior. Explain exceptions via `budget_override_reason`.
 
-1. **Layer 0 (`Visual Design System`):** Bind every part to a `token_id` in `data/design-tokens.json` ([`../design-system/SKILL.md`](../design-system/SKILL.md)).
-2. **Tier 0 (`Icon / Seed -> assembly_graph.json`):** From the approved icon seed or A-pose mannequin, lock normalized proportions, bounding boxes (`bbox_norm`), `anchors`/`sockets`, draw order (`z_index`), and Material BOM before generating parts.
-3. **Tier 1 (`Token-Bound Atomic Material Parts`):**
-   - Generate each **single-material** part independently on a **high-contrast keyable backdrop** (never a dark backdrop close to dark iron/steel).
-   - Require closed ink outlines and **`15-30px` hidden overlap bleed** (`0` occlusion gaps when layered).
-   - Generate emissive/crystal cores as standalone parts rather than threshold-cutting finished art.
-   - Run per-part `RGBA` alpha + `CIELAB ΔE / HSV` QA immediately upon generation.
-4. **Tier 2 (`Sub-Assembly Modules`):**
-   - Composite validated Tier-1 parts into reusable functional modules (`mod_head`, `mod_guard`, `mod_haft`; or `mod_torso`, `mod_pauldron_l/r`, `mod_head_hair`) for cross-grade kitbashing.
-   - Anchor multi-angle plates (`0°/90°/180°/45°`) to the locked reference and verify in a **`4`-angle Lookdev** check before final assembly.
-5. **Tier 3 (`Assembled 2D & Consolidated 3D`):**
-   - **2D:** Composite Tier-2 modules strictly by `assembly_graph.json` draw order and sockets.
-   - **3D Hard vs. Soft Split:** Use a verified `CC0` humanoid base + `6-8` soft rigged archetype bodies preserving **`3` joint loops** at shoulders/elbows/knees; attach hair, helmets, pauldrons, belts, shields, and weapons as **rigid bone-socket props**.
-   - **3D Symmetry & Mesh Clean:** Build symmetric parts via **`1/2-1/4` modeling + `Mirror (X/Y)` + `Limited Dissolve (3°-5°)` + `Mark Sharp` + `Weighted Normal`** to hit tris budgets cleanly.
-   - **Source vs. Runtime Split:** Keep layered editable sources in `assets_source/<category>/<asset_id>/`; **consolidate and bake runtime `.glb` exports to `<= 1-2` draw calls (`Opaque` + `Emissive/Alpha`)** in `<asset_root>/`.
+## Shape and scope
 
-## Solo-Dev Granularity Caps & 1-Slice Gate
-
-- **Split Rule:** Split **only** at material changes, layer occlusions, or bone joints (`3-6` parts -> `2-3` modules for weapons/props; `8-14` parts -> `4-6` modules for characters/armor). Model simple straight shafts, handles, or bowstrings directly in 3D instead of AI-generating them.
-- **1-Slice Proof Gate:** Validate **`1` complete end-to-end slice** (`Part -> Module -> Assembled -> Lookdev`) before batching a full set.
-- Coordinate with [`../character-gen/SKILL.md`](../character-gen/SKILL.md) for `1 -> 10..20` multi-angle character plates and [`../../roles/art-audio/SKILL.md`](../../roles/art-audio/SKILL.md) for binary/manifest checks.
+- For 2D, use clear RGBA edges and full hidden contact areas. Start with 15–30 px overlap at the working reference scale, adjust for resolution and motion and inspect the result. Keep thin cutouts open.
+- For 3D, vary width, depth and cross-section independently along each part. Match local bevels, tapers, cavities and offsets to their function. Use symmetry, dissolve and weighted normals only where they retain intentional contours, sharp edges, deformation and UV seams.
+- For [characters](../character-gen/SKILL.md), preserve continuous skin topology across bending joints. Build clothing, hair, armor and gear against measured landmarks. Socket rigid items, skin soft and articulated surfaces, then test poses on the actual rig.
+- Plan around 3–6 parts and 2–3 modules for simple props, or 8–14 parts and 4–6 modules for equipped characters. Size the breakdown by function and reuse. Bake decorative micro-detail when it contributes no silhouette, articulation or contact.
 
 ## Gotchas
 
-- **Retroactive `Whole -> Split` carving.** Threshold-cutting finished art destroys outlines and hidden joints; always generate Tier-1 parts independently.
-- **Dark studio backdrops punching holes inside dark steel.** Key dark metals against high-contrast neutral/chroma backdrops, never near-black studios.
-- **Over-splitting rivets, buckles, or trim.** Respect solo-dev part caps (`3-6` weapons/props, `8-14` characters/armor); keep micro-details inside textures or baked normal/AO maps.
-- **Exporting unmerged `10`-material hierarchies straight to `<asset_root>/`.** Always bake/atlas consolidated `.glb` assets down to `<= 1-2` draw calls for runtime.
+- **Whole → split.** Reject cropped paintings, thresholded color groups, union extrusions, sliced meshes and duplicated whole-object sources with selective visibility. Rebuild the affected part from its own brief.
+- **False depth.** Uniformly inflating a front outline or scaling a common slab loses the side profile. Check actual sections and highlights in neutral light.
+- **Premature success.** Isolated geometry, assembled appearance and in-engine performance each need evidence. Follow [art-audio](../../roles/art-audio/SKILL.md) for handoff.

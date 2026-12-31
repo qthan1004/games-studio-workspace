@@ -1,7 +1,7 @@
 ---
 name: art-audio
-version: "2.0.0"
-released: "2026-12-21"
+version: "2.1.0"
+released: "2026-12-28"
 description: >
   Governs Art Bible visual direction, Hero Target asset families, Binary Raster/Alpha &
   Source-Leak QA, audio bus/SFX design, non-sim Juice, and blind polish scoring under
@@ -16,7 +16,7 @@ Deliver cohesive visuals, punchy audio, and visceral feedback that read clearly 
 ## Write Scope & Inner Loop (`dept-gate.mjs <= 3x`)
 
 - **Allowed writes:** `departments/05_art_vfx_audio/**`, `<asset_root>/**` (`PROJECT.md`), and `assets_source/**`.
-- **Ring 1 Gate:** Pass `node <workspace>/.agent/tools/dept-gate.mjs --role art-audio` (`<= 3` loops) verifying binary headers, alpha channels, zero source-file leaks, and `budgets:` compliance -> `<= 30`-line Compact Handoff in `.agent-runs/handoffs/<issue>-art-audio.md` + `decisions.tsv`, or `🚨 Andon`.
+- **Ring 1 Gate:** Run `node <workspace>/.agent/tools/dept-gate.mjs --role art-audio --project <game> --handoff <file> --touched <project-relative-files>`. Add `--require-alpha` for cutouts. Include actual files and measurements in the handoff. After at most three attempts, return a compact handoff (≤30 lines) in `.agent-runs/handoffs/<issue>-art-audio.md` plus a `decisions.tsv` row, or escalate via Andon.
 
 ## Visual, Binary QA & Asset Pipeline
 
@@ -25,8 +25,16 @@ Deliver cohesive visuals, punchy audio, and visceral feedback that read clearly 
 3. **Binary Raster/Alpha & Source-Leak Audit (`asset-manifest.json`):**
    - Inspect actual binary PNG/WebP headers, dimensions, real alpha channels (reject baked grey-white checkerboards), and multiples-of-4 block compression sizes.
    - **Zero Source Leaks:** Keep `.psd`, `.blend`, `.kra`, and `.xcf` strictly inside `assets_source/**` — never inside runtime `<asset_root>/**`. Record source, license, and AI disclosure in `asset-manifest.json`.
-   - **Design Tokens & Bottom-Up Modular Assets:** Lock `data/design-tokens.json` via [`../../general/design-system/SKILL.md`](../../general/design-system/SKILL.md) before generating art/UI/shaders, and produce weapons, armor, props, and characters strictly bottom-up (`Tokens -> Icon -> Atomic Parts -> Modules -> Asset`) via [`../../general/modular-asset-gen/SKILL.md`](../../general/modular-asset-gen/SKILL.md) and [`../../../workflows/modular-asset-assembly.md`](../../../workflows/modular-asset-assembly.md) (banning retroactive `Whole -> Split`).
+   - **Independent construction:** Lock [design tokens](../../general/design-system/SKILL.md) and a blueprint. Follow [modular production](../../general/modular-asset-gen/SKILL.md) and the [assembly workflow](../../../workflows/modular-asset-assembly.md). Inspect individual sources, local cross-sections, mating surfaces, exploded assembly and reversible fit before consolidation. Reject a whole silhouette divided by shader or mask.
    - For characters, follow [`../../general/character-gen/SKILL.md`](../../general/character-gen/SKILL.md) and [`../../../workflows/multi-view-character.md`](../../../workflows/multi-view-character.md) (`1 -> 10–20` angles or open web rigs); use `cli-bridge` (`blender`, `krita`, `gimp`, `audacity`) when installed.
+
+## Evidence for visual approval
+
+- Before submitting modular 2D art, run the [asset replay](../../../workflows/modular-asset-assembly.md#2d-assembly-replay) with `--verify`. Link the exact graph, build `provenance.json` and successful replay result in the handoff. Hold submission on missing or stale replay.
+
+- Decode the exported files. Check cutouts over dark and light backgrounds at native scale. Inspect edge holes, cropped tips, opaque checkerboards and source leaks. Match the manifest, source revision and export hash to the rendered asset.
+- Compare calibrated front, side, back and three-quarter views against the brief. For 3D, review neutral clay, final materials with emission off and on, and the actual game camera. For 2D, hide and restore layers to inspect occluded borders and pivots. Record a verdict and evidence path for each applicable check.
+- Record source quality, runtime triangles, primitives, materials and engine frame captures separately. A passing binary check, silhouette score, quad ratio or synthetic rig test cannot approve art. Mark missing evidence `NOT_ASSESSED` and hold the batch. Use `N/A` with a reason for inapplicable checks.
 
 ## Audio & Non-Simulation Juice
 

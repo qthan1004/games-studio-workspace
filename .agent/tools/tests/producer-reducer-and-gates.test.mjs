@@ -59,28 +59,6 @@ budgets:
   );
 }
 
-function makePngBuffer(width, height, colorType) {
-  const buf = Buffer.alloc(29, 0);
-  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
-  buf.writeUInt32BE(13, 8);
-  buf.write('IHDR', 12, 'ascii');
-  buf.writeUInt32BE(width, 16);
-  buf.writeUInt32BE(height, 20);
-  buf.writeUInt8(8, 24);
-  buf.writeUInt8(colorType, 25);
-  return buf;
-}
-
-function makeWebpVp8xBuffer(hasAlpha) {
-  const buf = Buffer.alloc(24, 0);
-  buf.write('RIFF', 0, 'ascii');
-  buf.writeUInt32LE(16, 4);
-  buf.write('WEBP', 8, 'ascii');
-  buf.write('VP8X', 12, 'ascii');
-  buf.writeUInt32LE(10, 16);
-  buf.writeUInt8(hasAlpha ? 0x10 : 0x00, 20);
-  return buf;
-}
 
 test('dept-gate: validates handoff length, NOT_ASSESSED guard, and role checks', () => {
   const ws = makeTempDir('gs-ws-');
@@ -178,9 +156,10 @@ test('dept-gate: validates handoff length, NOT_ASSESSED guard, and role checks',
     const pngNoAlpha = path.join(proj, 'assets', 'hero_rgb.png');
     const pngAlpha = path.join(proj, 'assets', 'hero_rgba.png');
     const webpAlpha = path.join(proj, 'assets', 'icon.webp');
-    fs.writeFileSync(pngNoAlpha, makePngBuffer(64, 64, 2));
-    fs.writeFileSync(pngAlpha, makePngBuffer(64, 64, 6));
-    fs.writeFileSync(webpAlpha, makeWebpVp8xBuffer(true));
+    // Complete 4x4 RGB/RGBA PNGs and a transparent lossless WebP.
+    fs.writeFileSync(pngNoAlpha, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAADElEQVR4nGNgIB0AAAA0AAF2Xq7DAAAAAElFTkSuQmCC', 'base64'));
+    fs.writeFileSync(pngAlpha, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAADElEQVR4nGNgoBwAAABEAAHX40j9AAAAAElFTkSuQmCC', 'base64'));
+    fs.writeFileSync(webpAlpha, Buffer.from('UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==', 'base64'));
     const hArt = path.join(handoffDir, '6-art.md');
     fs.writeFileSync(
       hArt,

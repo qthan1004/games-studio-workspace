@@ -68,8 +68,10 @@ function validateTaxonomy(data) {
     if (!Array.isArray(c.layerCPartAnchors) || c.layerCPartAnchors.length === 0) {
       errors.push(`${c.id}: layerCPartAnchors must be a non-empty array`);
     }
-    if (!c.socketWeapon?.name || !c.socketWeapon?.gripSocket) {
-      errors.push(`${c.id}: missing socketWeapon.name or socketWeapon.gripSocket`);
+    for (const key of ["name", "class", "gripSocket", "distinctMarks"]) {
+      if (typeof c.socketWeapon?.[key] !== "string" || !c.socketWeapon[key].trim()) {
+        errors.push(`${c.id}: missing socketWeapon.${key}`);
+      }
     }
     const tier = data.asymmetryTiers[c.asymmetryTier];
     if ((c.asymmetryTier === "tier_2_asymmetric" || c.asymmetryTier === "tier_3_multi_layer") && tier?.allowMirror) {
@@ -79,6 +81,35 @@ function validateTaxonomy(data) {
 
   return { ok: errors.length === 0, checkedCharacters: (data.characters ?? []).length, errors };
 }
+
+function weaponConstruction(weapon) {
+  const family = weapon.class.split("(")[0].toLowerCase();
+  if (/crossbow/.test(family)) {
+    return "Build stock, rail, limbs, string, trigger and latch independently. Show limb taper, rail clearance, string travel at rest and full draw, and stock-to-shoulder fit.";
+  }
+  if (/gun|rifle|pistol|cannon/.test(family)) {
+    return "Build receiver, barrel, grip, trigger and guard separately. Show bore, barrel wall, muzzle profile, grip rake and trigger clearance. Give any energy core its own seat and local volume.";
+  }
+  if (/staff/.test(family)) {
+    return "Build shaft, grip bands, spire housing and orb separately. Fit the orb seat, measure shaft diameters and mark both hand contacts.";
+  }
+  if (/lance|spear|pike/.test(family)) {
+    return "Build spearhead, collar, shaft and grip separately. Show socket bore, shaft diameter at the collar, lug clearance and tip convergence.";
+  }
+  if (/hammer|mace/.test(family)) {
+    return "Build head, flanges, haft and grip separately. Show head depth and haft seating. For a shield, author shell, rim and straps separately with forearm clearance and its own attachment.";
+  }
+  if (/sword|rapier|dagger/.test(family)) {
+    return "Build blade, guard, grip and pommel separately. Show spine, bevels, cutting edge thickness, distal taper, tip convergence and tang fit. Include separate scabbard fittings when specified.";
+  }
+  return "Identify load-bearing parts, moving parts and mounts by function. Show mating faces, clearances and local section changes.";
+}
+
+const independentViews = [
+  "Author one complete component per source, including hidden contact surfaces. Use the assembled concept only for scale, identity and style.",
+  "Show isolated front, side, back and three-quarter views at matching scale. Specify local root, middle and end sections with width, thickness and shape. Justify constant thickness.",
+  "Mark socket, pivot and attachment orientation on a separate guide. Assemble approved sources into an exploded layout and a fitted preview.",
+];
 
 function compileStepBrief(char, step, data) {
   const frame = data.bodyFrames[char.bodyFrame];
@@ -123,7 +154,7 @@ function compileStepBrief(char, step, data) {
       step,
       aspectRatio: frame.aspectRatio,
       conditioningRule:
-        "FACE_ANCHOR_ONLY (Anti-Trace Rule: pass ONLY locked Step 1 Face Anchor + optional cropped Part Anchors — NEVER pass an old narrow full-body silhouette; lock immediately once balanced & tall).",
+        "FACE_ANCHOR_ONLY (Anti-Trace Rule: pass ONLY locked Step 1 Face Anchor — NEVER pass an old narrow full-body silhouette; lock immediately once balanced & tall).",
       positiveBrief: [
         `${data.meta.artStyle}`,
         `Full-body 0-degree concept of ${char.displayName} matching ${frame.label}: height ${frame.heightMeters}, ratio ${frame.headToBodyRatio}, shoulders ${frame.shoulderWidthHeads}, legs ${frame.legSharePct}.`,
@@ -146,16 +177,18 @@ function compileStepBrief(char, step, data) {
       id: char.id,
       step,
       aspectRatio: "16:9",
-      conditioningRule: "DETACHED_ORTHO_FROM_LOCKED_HERO (preserve exact weapon silhouette & battle marks; isolate from character hands).",
+      conditioningRule: "INDEPENDENT_PARTS (match approved proportions and marks, author each component separately).",
       positiveBrief: [
         `${data.meta.artStyle} orthographic weapon callout sheet on flat ${data.meta.backdropHex}.`,
         `Subject: ${char.socketWeapon.name} (${char.socketWeapon.class}) — ${char.socketWeapon.distinctMarks}.`,
-        `Layout (left to right, zero text/labels): Front Broadside | Aligned Narrow Edge Side Profile | Zoomed Hilt Macro with red #FF0000 crosshair at Grip Pivot (0,0,0) for ${char.socketWeapon.gripSocket} | Associated Scabbard/Fittings Front & Side.`,
+        weaponConstruction(char.socketWeapon),
+        ...independentViews,
+        `Add a top view. Mark Grip Pivot (0,0,0) for ${char.socketWeapon.gripSocket} on the guide only.`,
       ],
       hardNegativeGuards: [...baseGuards, "no_hands_holding_weapon", "no_blade_smoke"],
       pauseChecklist: [
         "All battle notches/fittings crisp enough for high-detail 3D sculpting",
-        "Front and side blade profiles match 1:1 with clear Grip Pivot crosshair",
+        "Reassembled contacts fit at the specified socket. Verify measured local profiles against all views.",
         "Zero baked text, numbers, borders, or hands on weapon",
       ],
     };
@@ -166,15 +199,17 @@ function compileStepBrief(char, step, data) {
       id: char.id,
       step,
       aspectRatio: "16:9",
-      conditioningRule: "PASS_LOCKED_HERO + CROPPED_PART_ANCHORS (prevent AI from altering approved small crests/brooches).",
+      conditioningRule: "INDEPENDENT_PARTS (preserve approved emblems and asymmetry from the reference brief).",
       positiveBrief: [
-        `${data.meta.artStyle} 2x3 clean macro armor & prop callout grid (no boxes/borders) on flat ${data.meta.backdropHex}.`,
-        `Isolate Front + Side thickness macro views of: ${char.layerCPartAnchors.join(" | ")}.`,
+        `${data.meta.artStyle} independent armor and prop callout sheets (no boxes/borders) on flat ${data.meta.backdropHex}.`,
+        ...independentViews,
+        "Show curved shell wall gauge, inner clearance, strap paths, hinge travel and soft transitions wherever applicable.",
+        `Create separate sources for the functional pieces in: ${char.layerCPartAnchors.join(" | ")}.`,
       ],
       hardNegativeGuards: [...baseGuards, "no_callout_arrows_or_text", "do_not_redesign_locked_pins"],
       pauseChecklist: [
-        "Crest pins, star brooches, pauldron engravings, buckles, and boot straps match Hero Anchor 1:1",
-        "Clean spacing between all 6 macro items on flat #E8ECEF for easy cutout",
+        "Each listed attachment matches its approved design, scale and side",
+        "Every component can be removed and restored with complete hidden surfaces and a matching socket",
         "Zero gibberish text or UI grid frames",
       ],
     };
@@ -195,7 +230,7 @@ function compileStepBrief(char, step, data) {
       pauseChecklist: [
         `Exactly ${budget.bodyViews} body views + ${budget.headViews} head views match asymmetry tier (${char.asymmetryTier})`,
         "Consistent cape length, pauldron side, eyepatch side, and height across all yaw angles",
-        "Empty hands ready for modular Hand_R_Socket weapon attachment",
+        `Empty hands ready for ${char.socketWeapon.gripSocket} attachment`,
       ],
     };
   }
@@ -214,7 +249,7 @@ function compileStepBrief(char, step, data) {
     ],
     hardNegativeGuards: [...baseGuards, "no_single_use_monolithic_mesh_with_baked_weapon"],
     pauseChecklist: [
-      "Palette fits 1 Shared Material Atlas cleanly without extra URP draw-call slots",
+      "Plan one shared material atlas and verify draw calls later in a Unity frame capture",
       "FrameCon base body stays faction-reusable when swapping materials & Layer-C props",
     ],
   };
