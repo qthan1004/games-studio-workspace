@@ -192,9 +192,8 @@ export function resolveAssetDirFromPath(filePath) {
 
 const ROLE_NAME_RE = /^[a-z][a-z-]*$/;
 const USER_ROLE_TAG_RE = /^\s*ROLE\s*:\s*([a-z-]+)\b/i;
-const DIRECT_SYSTEM_MESSAGE_ROLE_RE = /^\s*(?:The following is a <SYSTEM_MESSAGE>[^\r\n]*\r?\n\s*)?(?:<SYSTEM_MESSAGE>\s*)?\[Message\](?:(?!\bcontent=)[^\r\n])*\bcontent=[ \t]*ROLE[ \t]*:[ \t]*([a-z-]+)\b/i;
-const SYSTEM_DIRECT_ROLE_RE = /^\s*(?:<SYSTEM_MESSAGE>\s*)?ROLE\s*:\s*([a-z-]+)\b/i;
-const SYSTEM_MESSAGE_ROLE_RE = /^\[Message\](?:(?!\bcontent=)[^\r\n])*\bcontent=[ \t]*ROLE[ \t]*:[ \t]*([a-z-]+)\b/im;
+const DIRECT_SYSTEM_MESSAGE_ROLE_RE = /^[ \t]*(?:The following is a <SYSTEM_MESSAGE>[^\r\n]*\r?\n\s*)?(?:<SYSTEM_MESSAGE>\s*)?\[Message\](?:(?!\bcontent=)[^\r\n])*\bcontent=\s*ROLE[ \t]*:[ \t]*([a-z-]+)\b/i;
+const SYSTEM_DIRECT_ROLE_RE = /^\s*(?:The following is a <SYSTEM_MESSAGE>[^\r\n]*\r?\n\s*)?(?:<SYSTEM_MESSAGE>\s*)?ROLE[ \t]*:[ \t]*([a-z-]+)\b/i;
 const TRANSCRIPT_CHUNK_BYTES = 32768;
 const TRANSCRIPT_MAX_HEAD_BYTES = 524288;
 const TRANSCRIPT_MAX_HEAD_LINES = 8;
@@ -250,7 +249,7 @@ function inspectTranscriptStep(step, allowedRoles) {
   if (!isSystemStep) return { done: false };
 
   const text = extractTranscriptStepText(step);
-  const sysMatch = SYSTEM_DIRECT_ROLE_RE.exec(text) || SYSTEM_MESSAGE_ROLE_RE.exec(text);
+  const sysMatch = SYSTEM_DIRECT_ROLE_RE.exec(text) || DIRECT_SYSTEM_MESSAGE_ROLE_RE.exec(text);
   if (sysMatch) {
     const tagged = sysMatch[1].toLowerCase();
     return { done: true, role: isAllowedRole(tagged, allowedRoles) ? tagged : '' };
