@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { resolveWorkspace } from '../tools/lib/studio-gates.mjs';
+import { detectActiveRoleFromPayload, resolveWorkspace } from '../tools/lib/studio-gates.mjs';
 
 function respond(obj) {
   process.stdout.write(JSON.stringify(obj));
@@ -143,9 +143,7 @@ process.stdin.on('end', () => {
   try {
     const payload = raw.trim() ? JSON.parse(raw) : {};
     const invNum = Number(payload.invocationNum ?? 0);
-    const userPrompt = String(payload.lastUserInput || payload.prompt || '');
-    const studioRole = String(process.env.STUDIO_ROLE || '').trim();
-    if (invNum !== 0 || Boolean(studioRole) || /(?:^|\n|\bcontent=)\s*ROLE\s*:/i.test(userPrompt)) {
+    if (invNum !== 0 || Boolean(detectActiveRoleFromPayload(payload))) {
       return respond({});
     }
 

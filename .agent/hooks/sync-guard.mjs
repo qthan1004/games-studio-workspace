@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  detectActiveRoleFromPayload,
   findProjectRoot,
   getGitStatusInfo,
   getProjectSlug,
@@ -19,11 +20,7 @@ function respond(obj) {
 }
 
 function isWorkerSubagent(payload) {
-  const envRole = (process.env.STUDIO_ROLE || '').trim().toLowerCase();
-  if (WORKER_ROLES.has(envRole)) return true;
-  const promptText = String(payload?.lastUserInput || payload?.prompt || '');
-  const m = promptText.match(/(?:^|\n|\bcontent=)\s*ROLE\s*:\s*([a-z-]+)\b/im);
-  return Boolean(m && WORKER_ROLES.has(m[1].toLowerCase()));
+  return Boolean(detectActiveRoleFromPayload(payload, WORKER_ROLES));
 }
 
 function extractAssistantText(obj) {
@@ -179,6 +176,9 @@ process.stdin.on('end', () => {
       return respond({ decision: 'allow' });
     }
     if (payload.status && !['completed', 'done', 'end_turn'].includes(String(payload.status).toLowerCase())) {
+      return respond({ decision: 'allow' });
+    }
+    if (payload.fullyIdle === false) {
       return respond({ decision: 'allow' });
     }
 

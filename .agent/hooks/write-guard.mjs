@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  detectActiveRoleFromPayload,
   getAssetAuthorProvenancePath,
   getQaFileProvenancePath,
   resolveAssetDirFromPath,
@@ -67,18 +68,6 @@ function readHeaderStatus(filePath) {
   }
 }
 
-function detectActiveRole(payload) {
-  const envRole = (process.env.STUDIO_ROLE || '').trim().toLowerCase();
-  if (envRole && ROLE_RULES[envRole]) return envRole;
-  const promptText = String(payload?.lastUserInput || payload?.prompt || '');
-  const tagMatch = promptText.match(/(?:^|\n|\bcontent=)\s*ROLE\s*:\s*([a-z-]+)\b/im);
-  if (tagMatch) {
-    const tagged = tagMatch[1].toLowerCase();
-    if (ROLE_RULES[tagged]) return tagged;
-  }
-  return '';
-}
-
 let raw = '';
 const timer = setTimeout(() => respond({ decision: 'allow' }), 4000);
 process.stdin.setEncoding('utf8');
@@ -112,7 +101,7 @@ process.stdin.on('end', () => {
       });
     }
 
-    const activeRole = detectActiveRole(payload);
+    const activeRole = detectActiveRoleFromPayload(payload, ROLE_RULES);
     if (QC_EVIDENCE_ARTIFACT_RE.test(normPath) && activeRole !== 'art-qa') {
       return respond({
         decision: 'deny',
