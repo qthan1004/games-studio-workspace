@@ -65,7 +65,7 @@ Mọi lệnh `invoke_subagent` (trừ utility subagent `browser` và `image-gene
 
 **Hai chốt bảo vệ quan trọng Director cần nắm:**
 - **Vì sao cấm tuyệt đối `"inherit"` hoặc bỏ trống `Model`?** Khi để `"inherit"`, subagent có thể trôi ngầm sang cấu hình mặc định yếu hơn giữa các host hoặc không để lại vết đối soát. Bắt khai báo tường minh giúp `subagent-dispatch-guard.mjs` kiểm đúng sàn theo `Point` và ghi đúng provenance lên MR.
-- **Vì sao mọi việc Artist / 3D / Character / Visual-QA bị khóa cứng sàn `Point >= 4`?** Dù chỉ dựng hoặc soi `1` mảnh tóc hay `1` góc nghiêng khuôn mặt, lỗi hình khối 3D, lệch tỷ lệ mặt và viết sai `Prompt/Giải pháp Delta` xảy ra liên tục trên model nhẹ. Khóa sàn `Point >= 4` đảm bảo mọi công đoạn visual đều chạy trên năng lực suy luận mạnh nhất. Ngoài ra, nếu prompt có `ASSET_DIR:` + `STEP_GATE:`, hook sẽ **chặn điều phối `G1/G2`** nếu `G0` chưa `PASS`, và **chặn điều phối `G3`** nếu `G1` hoặc `G2` chưa `PASS`.
+- **Vì sao mọi việc Artist / 3D / Character / Visual-QA bị khóa cứng sàn `Point >= 4`?** Dù chỉ dựng hoặc soi `1` mảnh tóc hay `1` góc nghiêng khuôn mặt, lỗi hình khối 3D, lệch tỷ lệ mặt và viết sai `Prompt/Giải pháp Delta` xảy ra liên tục trên model nhẹ. Khóa sàn `Point >= 4` đảm bảo mọi công đoạn visual đều chạy trên năng lực suy luận mạnh nhất. Ngoài ra, nếu prompt có `ASSET_DIR:` + `STEP_GATE:`, hook sẽ khóa cứng tiến trình cổng: **`G1`** yêu cầu `G0 === PASS`, **`G2`** yêu cầu `G0 && G1 === PASS`, và **`G3`** yêu cầu `G0 && G1 && G2 === PASS` (tự động chặn điều phối nếu thiếu bất kỳ cổng tiền đề nào).
 
 ---
 

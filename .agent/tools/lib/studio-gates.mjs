@@ -220,7 +220,7 @@ export function decodeImageDimensions(bytes, filePath) {
 
 const VERDICT_LINE_RE = /^(?:(?:#{1,6}|\d+\.|[-*+])\s*)?[*_`]*\s*(?:kết\s+luận|ket\s+luan)\s*[*_`]*\s*[:\-–—]\s*[*_`]*\s*(.+)$/iu;
 const REASON_FIELD_RE = /^(?:(?:#{1,6}|\d+\.|[-*+])\s*)?[*_`]*\s*(?:vì\s+sao|vi\s+sao|lý\s+do|ly\s+do)[^:\-–—\r\n]{0,24}[:\-–—]\s*(.*)$/iu;
-const NEXT_FIELD_RE = /^(?:(?:#{1,6}|\d+\.|[-*+])\s*)?[*_`]*\s*(?:(?:prompt\s*\/\s*)?(?:giải\s+pháp|giai\s+phap|solution)\s+delta|prompt\s+delta|delta|bước\s+tiếp(?:\s+theo)?|buoc\s+tiep(?:\s+theo)?|hành\s+động|hanh\s+dong|chỉnh\s+sửa|chinh\s+sua|cần\s+chỉnh|can\s+chinh)\s*[*_`]*\s*[:\-–—]\s*(.*)$/iu;
+const NEXT_FIELD_RE = /^(?:(?:#{1,6}|\d+\.|[-*+])\s*)?[*_`]*\s*(?:(?:prompt\s*\/\s*)?(?:giải\s*pháp|giai\s*phap|solution)(?:\s+delta)?|prompt(?:\s+delta)?|delta|bước\s+tiếp(?:\s+theo)?|buoc\s+tiep(?:\s+theo)?|hành\s+động|hanh\s+dong|chỉnh\s+sửa|chinh\s+sua|cần\s+chỉnh|can\s+chinh)[^:\-–—\r\n]{0,24}(?::|\s[-–—])\s*(.*)$/iu;
 const WAIT_APPROVAL_RE = /^(?:(?:#{1,6}|\d+\.|[-*+])\s*)?[*_`]*\s*(?:chờ\s+duyệt|cho\s+duyet)(?![\p{L}\p{N}_])/iu;
 
 function isQcFieldHeader(line) {
@@ -228,12 +228,13 @@ function isQcFieldHeader(line) {
 }
 
 function parseQcVerdict(nfcLine, rawRhs) {
-  const rhs = rawRhs.replace(/[*`[\]]+/g, '').trim();
+  const trimmed = rawRhs.trim().replace(/^[`*_[\]]+|[`*_[\]]+$/g, '').trim();
+  const rhs = trimmed.replace(/[*`]+/g, '').replace(/(?<=\p{L})_(?=\s|$|[(\[,;:.—–-])/gu, '').trim();
   if (!rhs) return null;
   if (/^(?:cần\s+chỉnh|can\s+chinh)(?![\p{L}\p{N}_])/iu.test(rhs)) return 'NEEDS_REVISION';
   if (/^sai(?![\p{L}\p{N}_])/iu.test(rhs)) return 'FAIL';
   if (/^(?:không|khong|chưa|chua|not)(?![\p{L}\p{N}_])/iu.test(rhs)) return null;
-  if (/^đúng(?![\p{L}\p{N}_])/iu.test(rhs)) return 'PASS';
+  if (/^(?:đúng)(?:\s*$|(?=\s*[(\[,;:.—–-]))/iu.test(rhs)) return 'PASS';
   const isUnaccentedLine = !/[\u00C0-\u024F\u1E00-\u1EFF]/u.test(nfcLine);
   if (isUnaccentedLine && /^DUNG(?:\s*$|(?=\s*[(\[,;:.—–-]))/u.test(rhs)) return 'PASS';
   return null;

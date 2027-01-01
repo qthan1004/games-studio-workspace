@@ -22,7 +22,7 @@ function isWorkerSubagent(payload) {
   const envRole = (process.env.STUDIO_ROLE || '').trim().toLowerCase();
   if (WORKER_ROLES.has(envRole)) return true;
   const promptText = String(payload?.lastUserInput || payload?.prompt || '');
-  const m = promptText.match(/^\s*ROLE\s*:\s*([a-z-]+)\b/im);
+  const m = promptText.match(/(?:^|\n|\bcontent=)\s*ROLE\s*:\s*([a-z-]+)\b/im);
   return Boolean(m && WORKER_ROLES.has(m[1].toLowerCase()));
 }
 
@@ -61,6 +61,15 @@ function incrementStrike(gateDir, slug, gitStatusHash) {
   return state.strikes;
 }
 
+function isReceiptIterating(receipt) {
+  if (!receipt || typeof receipt !== 'object') return false;
+  if (receipt.status === 'ITERATING') return true;
+  if (Object.values(receipt.gates || {}).some(g => g?.status === 'ITERATING')) return true;
+  return Object.values(receipt.pieces || {}).some(
+    p => p?.G1?.status === 'ITERATING' || p?.G2?.status === 'ITERATING'
+  );
+}
+
 function findRecentIteratingStepGate(workspace, cwd) {
   const stepGateDir = path.join(workspace, '.agent-runs', 'step-gates');
   if (!fs.existsSync(stepGateDir)) return null;
@@ -84,9 +93,7 @@ function findRecentIteratingStepGate(workspace, cwd) {
     } catch {
       continue;
     }
-    const isIterating = receipt?.status === 'ITERATING' ||
-      Object.values(receipt?.gates || {}).some(g => g?.status === 'ITERATING');
-    if (!isIterating || !receipt?.assetDir) continue;
+    if (!isReceiptIterating(receipt) || !receipt?.assetDir) continue;
     const normAsset = path.resolve(receipt.assetDir).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
     const matchesCwd = normAsset === normCwd ||
       normAsset.startsWith(normCwd + '/') ||

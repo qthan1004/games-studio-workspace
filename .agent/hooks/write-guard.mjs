@@ -59,7 +59,7 @@ function detectActiveRole(payload) {
   const envRole = (process.env.STUDIO_ROLE || '').trim().toLowerCase();
   if (envRole && ROLE_RULES[envRole]) return envRole;
   const promptText = String(payload?.lastUserInput || payload?.prompt || '');
-  const tagMatch = promptText.match(/^\s*ROLE\s*:\s*([a-z-]+)\b/im);
+  const tagMatch = promptText.match(/(?:^|\n|\bcontent=)\s*ROLE\s*:\s*([a-z-]+)\b/im);
   if (tagMatch) {
     const tagged = tagMatch[1].toLowerCase();
     if (ROLE_RULES[tagged]) return tagged;

@@ -760,8 +760,58 @@ if (!fs.existsSync(assetDir) || !fs.statSync(assetDir).isDirectory()) {
 
 const ts = new Date().toISOString();
 const { receipt } = loadOrInitReceipt(workspace, assetDir, workflow);
-receipt.workflow = workflow;
-receipt.assetDir = assetDir;
+
+function checkG0Prerequisites(rec, wf, currentGate) {
+  const g0 = rec.gates?.G0;
+  if (g0?.status !== 'PASS') {
+    return `${currentGate} requires gates.G0.status === 'PASS' (current: ${g0?.status || 'MISSING'}).`;
+  }
+  if (wf !== 'intake-split') {
+    if (g0.mode === 'splitting' || !(Number(g0.rgbaPartsFound) > 0)) {
+      return `${currentGate} for workflow '${wf}' requires non-splitting G0 PASS with rgbaPartsFound > 0 (mode=${g0.mode || 'normal'}, rgbaPartsFound=${Number(g0.rgbaPartsFound) || 0}).`;
+    }
+    if (wf === 'hair-npr') {
+      const lockedHairMethod = String(g0.hairMethod || '').trim();
+      if (!HAIR_METHODS.has(lockedHairMethod)) {
+        return `${currentGate} for workflow 'hair-npr' requires a locked hairMethod ('thick_mesh' or 'hair_cards') recorded from G0.`;
+      }
+    }
+  }
+  return null;
+}
+
+function invalidatePieceDownstream(rec, pieceName, stamp) {
+  if (rec.pieces[pieceName]?.G2) {
+    rec.pieces[pieceName].G2 = { status: 'STALE_G1_RERUN', invalidatedAt: stamp };
+  }
+  if (rec.gates.G2 && (!rec.gates.G2.piece || rec.gates.G2.piece === pieceName)) {
+    rec.gates.G2 = { status: 'STALE_G1_RERUN', piece: pieceName, invalidatedAt: stamp };
+  }
+  if (rec.gates.G3) {
+    rec.gates.G3 = { status: 'STALE_G1_RERUN', piece: pieceName, invalidatedAt: stamp };
+  }
+}
+
+function hasAnyPieceIterating(rec) {
+  return Object.values(rec.pieces || {}).some(p => p?.G1?.status === 'ITERATING' || p?.G2?.status === 'ITERATING');
+}
+
+function checkPieceReadyForG3(rec, pieceName, label) {
+  if (!pieceName) return `${label} is missing piece name.`;
+  const pState = rec.pieces?.[pieceName];
+  if (pState?.G1?.status !== 'PASS') {
+    return `${label} '${pieceName}' requires G1 === PASS (current: ${pState?.G1?.status || 'MISSING'}).`;
+  }
+  if (pState?.G2?.status !== 'PASS') {
+    return `${label} '${pieceName}' requires G2 === PASS (current: ${pState?.G2?.status || 'MISSING'}).`;
+  }
+  const g1Ts = Date.parse(pState.G1.ts || '');
+  const g2Ts = Date.parse(pState.G2.ts || '');
+  if (!Number.isFinite(g1Ts) || !Number.isFinite(g2Ts) || g2Ts < g1Ts) {
+    return `${label} '${pieceName}' has stale G2 timestamp (${pState.G2.ts || 'missing'}) older than G1 (${pState.G1.ts || 'missing'}).`;
+  }
+  return null;
+}
 
 if (gate === 'G0') {
   const errors = [];
@@ -777,9 +827,6 @@ if (gate === 'G0') {
     outputAndExit({ ok: false, command: 'check', gate: 'G0', status: 'BLOCKED', errors }, 1, asJson);
   }
   const { validRgba } = scanRgbaParts(assetDir);
-  if (hairMethod) receipt.hairMethod = hairMethod;
-  receipt.activePiece = piece;
-  receipt.updatedAt = ts;
 
   if (workflow === 'intake-split') {
     let sampleInfo = null;
@@ -794,11 +841,23 @@ if (gate === 'G0') {
         outputAndExit({ ok: false, command: 'check', gate: 'G0', status: 'BLOCKED', errors: [`Invalid sample image: ${err.message}`] }, 1, asJson);
       }
     }
+    receipt.workflow = workflow;
+    receipt.assetDir = assetDir;
+    delete receipt.hairMethod;
+    receipt.activePiece = piece;
+    receipt.updatedAt = ts;
     receipt.gates.G0 = { status: 'PASS', mode: 'splitting', activePiece: piece, rgbaPartsFound: validRgba.length, ts };
     receipt.status = 'PASS';
     writeReceipt(receiptPath, receipt);
     outputAndExit({ ok: true, command: 'check', gate: 'G0', status: 'PASS', mode: 'splitting', activePiece: piece, rgbaPartsFound: validRgba.length, sampleInfo, receiptPath }, 0, asJson);
   }
+
+  receipt.workflow = workflow;
+  receipt.assetDir = assetDir;
+  if (hairMethod) receipt.hairMethod = hairMethod;
+  else delete receipt.hairMethod;
+  receipt.activePiece = piece;
+  receipt.updatedAt = ts;
 
   if (validRgba.length === 0) {
     receipt.gates.G0 = { status: 'BLOCKED_NEEDS_SPLITTING', activePiece: piece, rgbaPartsFound: 0, ts };
@@ -831,13 +890,17 @@ if (gate === 'G0') {
 }
 
 if (gate === 'G1') {
-  if (receipt.gates?.G0?.status !== 'PASS') {
+  const g0Err = checkG0Prerequisites(receipt, workflow, 'G1');
+  if (g0Err) {
+    outputAndExit({ ok: false, command: 'check', gate: 'G1', status: 'BLOCKED', errors: [g0Err] }, 1, asJson);
+  }
+  if (workflow === 'hair-npr' && values['hair-method'] && String(values['hair-method']).trim() !== receipt.gates?.G0?.hairMethod) {
     outputAndExit({
       ok: false,
       command: 'check',
       gate: 'G1',
       status: 'BLOCKED',
-      errors: [`G1 requires gates.G0.status === 'PASS' (current: ${receipt.gates?.G0?.status || 'MISSING'}).`]
+      errors: [`G1 --hair-method '${values['hair-method']}' conflicts with locked G0 hairMethod '${receipt.gates?.G0?.hairMethod}'.`]
     }, 1, asJson);
   }
   const piece = String(values.piece || receipt.activePiece || '').trim();
@@ -886,7 +949,7 @@ if (gate === 'G1') {
       if (topo.degenerateTris > 0) {
         errors.push(`3D target has ${topo.degenerateTris} degenerate triangle(s).`);
       }
-      const effectiveHairMethod = values['hair-method'] || receipt.hairMethod || '';
+      const effectiveHairMethod = workflow === 'hair-npr' ? String(receipt.gates?.G0?.hairMethod || '') : '';
       const isOpenSheet = effectiveHairMethod === 'hair_cards' || Boolean(values['allow-open-boundary']);
       if (isOpenSheet) {
         if (topo.overSharedEdges > 0) {
@@ -958,13 +1021,18 @@ if (gate === 'G1') {
     else if (qcResult.verdict !== 'PASS') errors.push(`QC verdict is ${qcResult.verdict} (requires PASS / ĐÚNG to advance).`);
   }
 
+  const prevG1 = receipt.pieces[piece]?.G1;
+  const prevG1Sha = prevG1?.targetSha256 || null;
   receipt.pieces[piece] = receipt.pieces[piece] || {};
-  const attempts = (Number(receipt.pieces[piece]?.G1?.attempts) || 0) + 1;
+  const attempts = (Number(prevG1?.attempts) || 0) + 1;
   const andonRecommended = attempts >= 3;
+  receipt.workflow = workflow;
+  receipt.assetDir = assetDir;
   receipt.activePiece = piece;
   receipt.updatedAt = ts;
 
   if (errors.length > 0) {
+    invalidatePieceDownstream(receipt, piece, ts);
     receipt.pieces[piece].G1 = { status: 'ITERATING', targetSha256, mode, attempts, andonRecommended, verdict: qcResult?.verdict || null, ts };
     receipt.gates.G1 = { status: 'ITERATING', piece, attempts, andonRecommended, ts };
     receipt.status = 'ITERATING';
@@ -985,9 +1053,12 @@ if (gate === 'G1') {
     }, 1, asJson);
   }
 
+  if (prevG1Sha && prevG1Sha !== targetSha256) {
+    invalidatePieceDownstream(receipt, piece, ts);
+  }
   receipt.pieces[piece].G1 = { status: 'PASS', targetSha256, mode, attempts, andonRecommended: false, ts };
   receipt.gates.G1 = { status: 'PASS', piece, targetSha256, attempts, ts };
-  receipt.status = 'PASS';
+  receipt.status = hasAnyPieceIterating(receipt) ? 'ITERATING' : 'PASS';
   writeReceipt(receiptPath, receipt);
   outputAndExit({
     ok: true,
@@ -1005,14 +1076,9 @@ if (gate === 'G1') {
 }
 
 if (gate === 'G2') {
-  if (receipt.gates?.G0?.status !== 'PASS') {
-    outputAndExit({
-      ok: false,
-      command: 'check',
-      gate: 'G2',
-      status: 'BLOCKED',
-      errors: [`G2 requires gates.G0.status === 'PASS' (current: ${receipt.gates?.G0?.status || 'MISSING'}).`]
-    }, 1, asJson);
+  const g0Err = checkG0Prerequisites(receipt, workflow, 'G2');
+  if (g0Err) {
+    outputAndExit({ ok: false, command: 'check', gate: 'G2', status: 'BLOCKED', errors: [g0Err] }, 1, asJson);
   }
   const piece = String(values.piece || receipt.activePiece || '').trim();
   if (!piece || receipt.pieces?.[piece]?.G1?.status !== 'PASS') {
@@ -1069,6 +1135,8 @@ if (gate === 'G2') {
 
   const attempts = (Number(receipt.pieces[piece]?.G2?.attempts) || 0) + 1;
   const andonRecommended = attempts >= 3;
+  receipt.workflow = workflow;
+  receipt.assetDir = assetDir;
   receipt.activePiece = piece;
   receipt.updatedAt = ts;
 
@@ -1095,7 +1163,7 @@ if (gate === 'G2') {
 
   receipt.pieces[piece].G2 = { status: 'PASS', targetSha256, attempts, andonRecommended: false, ts };
   receipt.gates.G2 = { status: 'PASS', piece, targetSha256, attempts, ts };
-  receipt.status = 'PASS';
+  receipt.status = hasAnyPieceIterating(receipt) ? 'ITERATING' : 'PASS';
   writeReceipt(receiptPath, receipt);
   outputAndExit({
     ok: true,
@@ -1113,13 +1181,17 @@ if (gate === 'G2') {
 }
 
 if (gate === 'G3') {
-  if (receipt.gates?.G0?.status !== 'PASS') {
+  const g0Err = checkG0Prerequisites(receipt, workflow, 'G3');
+  if (g0Err) {
+    outputAndExit({ ok: false, command: 'check', gate: 'G3', status: 'BLOCKED', errors: [g0Err] }, 1, asJson);
+  }
+  if (receipt.gates?.G1?.status !== 'PASS') {
     outputAndExit({
       ok: false,
       command: 'check',
       gate: 'G3',
       status: 'BLOCKED',
-      errors: [`G3 requires gates.G0.status === 'PASS' (current: ${receipt.gates?.G0?.status || 'MISSING'}).`]
+      errors: [`G3 requires gates.G1.status === 'PASS' (current: ${receipt.gates?.G1?.status || 'MISSING'}).`]
     }, 1, asJson);
   }
   if (receipt.gates?.G2?.status !== 'PASS') {
@@ -1144,27 +1216,24 @@ if (gate === 'G3') {
       assemblyResult = checkAssembly(graphPath, runtimePath);
       const graphDoc = JSON.parse(fs.readFileSync(graphPath, 'utf8'));
       if (values['single-piece-delivery']) {
-        if (!activePiece || receipt.pieces?.[activePiece]?.G2?.status !== 'PASS') {
-          errors.push(`Active piece '${activePiece || '?'}' does not have G2 === PASS.`);
-        }
+        const pieceErr = checkPieceReadyForG3(receipt, activePiece, 'Active piece');
+        if (pieceErr) errors.push(pieceErr);
       } else {
         for (const part of graphDoc.parts || []) {
-          if (receipt.pieces?.[part.part_id]?.G2?.status !== 'PASS') {
-            errors.push(`Assembly part '${part.part_id}' is missing G2 === PASS receipt.`);
-          }
+          const partErr = checkPieceReadyForG3(receipt, part.part_id, 'Assembly part');
+          if (partErr) errors.push(partErr);
         }
-        if (activePiece && !(graphDoc.parts || []).some(p => p.part_id === activePiece) &&
-          receipt.pieces?.[activePiece]?.G2?.status !== 'PASS') {
-          errors.push(`Active piece '${activePiece}' is missing G2 === PASS receipt.`);
+        if (activePiece && !(graphDoc.parts || []).some(p => p.part_id === activePiece)) {
+          const activeErr = checkPieceReadyForG3(receipt, activePiece, 'Active piece');
+          if (activeErr) errors.push(activeErr);
         }
       }
     } catch (err) {
       errors.push(`Assembly check failed: ${err.message}`);
     }
   } else if (values['single-piece-delivery']) {
-    if (!activePiece || receipt.pieces?.[activePiece]?.G2?.status !== 'PASS') {
-      errors.push(`Single-piece delivery requires pieces['${activePiece || '?'}'].G2 === PASS.`);
-    }
+    const singleErr = checkPieceReadyForG3(receipt, activePiece, 'Single-piece delivery piece');
+    if (singleErr) errors.push(singleErr);
   }
 
   if (!values['reopen-report']) {
@@ -1204,6 +1273,8 @@ if (gate === 'G3') {
 
   const attempts = (Number(receipt.gates?.G3?.attempts) || 0) + 1;
   const andonRecommended = attempts >= 3;
+  receipt.workflow = workflow;
+  receipt.assetDir = assetDir;
   receipt.updatedAt = ts;
 
   if (errors.length > 0) {
@@ -1225,7 +1296,7 @@ if (gate === 'G3') {
   }
 
   receipt.gates.G3 = { status: 'PASS', attempts, andonRecommended: false, ts };
-  receipt.status = 'PASS';
+  receipt.status = hasAnyPieceIterating(receipt) ? 'ITERATING' : 'PASS';
   writeReceipt(receiptPath, receipt);
   outputAndExit({
     ok: true,

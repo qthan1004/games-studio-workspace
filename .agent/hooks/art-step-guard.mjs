@@ -7,30 +7,172 @@ const SAFE_WORKING_SUBDIRS = new Set(['parts', 'generators', 'sculpt', 'referenc
 const GATE_SEG_RE = /^(?:assembled|showcase)$/i;
 const LAB_EXEMPT_SEG_RE = /^_(?:smoke_outputs|legacy_diagnostics)$/i;
 const LAB_EXEMPT_MARKERS = ['.step-gate-exempt', 'run_lab_selftest.mjs'];
-const RUNTIME_ASSET_RE = /^(.*?)\/(public\/assets|assets|Content)\/([^/]+)\/([^/]+)\/.+$/i;
-const GATE_TOOL_CMD_RE = /^\s*node\s+[^;|&>]*\b(?:step-gate|dept-gate|check-modular-assembly|run_lab_selftest)\.mjs\b[^;|&>]*$/i;
+const VISUAL_ART_EXT_RE = /\.(?:glb|gltf|fbx|vrm|obj|png|webp|jpg|jpeg)$/i;
+const ART_CATEGORIES = new Set([
+  'weapons', 'armor', 'props', 'characters', 'creatures',
+  'hair', 'sprites', 'portraits', 'icons', 'environment', 'vfx'
+]);
+const SRC_ASSETS_RE = /(?:^|\/)src\/assets\//i;
+const RUNTIME_BASE_RE = /^(.*?)\/(public\/assets|assets|Content)\/([^/]+)\/(.+)$/i;
+const SHELL_META_RE = /[\r\n;|&><`]|(?:\$\()/;
+const GATE_SCRIPT_RE = /(?:^|\/)\.agent\/tools\/(?:step-gate|dept-gate|check-modular-assembly)\.mjs$/i;
+const READ_ONLY_CMDS = new Set(['get-content', 'get-childitem', 'select-string', 'test-path', 'ls', 'cat', 'rg', 'dir']);
+const READ_ONLY_GIT_SUBS = new Set(['status', 'diff', 'log', 'show']);
 
 function respond(obj) {
   process.stdout.write(JSON.stringify(obj));
   process.exit(0);
 }
 
-function extractCommandPaths(cmd) {
-  const candidates = new Set();
-  for (const m of cmd.matchAll(/"([^"]+)"|'([^']+)'/g)) {
-    const val = (m[1] ?? m[2] ?? '').trim();
-    if (val) candidates.add(val);
+function tokenizeSimpleCommand(seg) {
+  const tokens = [];
+  let cur = '';
+  let quote = '';
+  for (let i = 0; i < seg.length; i++) {
+    const ch = seg[i];
+    if (quote) {
+      if (ch === quote) quote = '';
+      else cur += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (cur) {
+        tokens.push(cur);
+        cur = '';
+      }
+      continue;
+    }
+    cur += ch;
   }
-  for (const rawTok of cmd.split(/\s+/)) {
-    const tok = rawTok.replace(/^["'`(<>=,;]+|["'`)>,;]+$/g, '');
-    if (!tok) continue;
-    candidates.add(tok);
-    const eqIdx = tok.indexOf('=');
-    if (eqIdx > 0 && eqIdx < tok.length - 1) {
-      candidates.add(tok.slice(eqIdx + 1).replace(/^["']|["']$/g, ''));
+  if (quote) return null;
+  if (cur) tokens.push(cur);
+  return tokens;
+}
+
+function isSafeGateToolCommand(cmd) {
+  const trimmed = String(cmd || '').trim();
+  if (!trimmed || SHELL_META_RE.test(trimmed)) return false;
+  const tokens = tokenizeSimpleCommand(trimmed);
+  if (!tokens || tokens.length < 2) return false;
+  const exe = path.basename(tokens[0]).toLowerCase();
+  if (exe !== 'node' && exe !== 'node.exe') return false;
+  let idx = 1;
+  while (idx < tokens.length && tokens[idx].startsWith('-')) {
+    if (tokens[idx] === '--no-warnings') idx++;
+    else return false;
+  }
+  if (idx >= tokens.length) return false;
+  return GATE_SCRIPT_RE.test(tokens[idx].replace(/\\/g, '/'));
+}
+
+function isSafeReadOnlyCommand(cmd) {
+  const trimmed = String(cmd || '').trim();
+  if (!trimmed || SHELL_META_RE.test(trimmed)) return false;
+  const tokens = tokenizeSimpleCommand(trimmed);
+  if (!tokens || tokens.length === 0) return false;
+  const bin = path.basename(tokens[0]).toLowerCase().replace(/\.exe$/, '');
+  if (bin === 'git') {
+    let idx = 1;
+    while (idx < tokens.length && tokens[idx].startsWith('-')) {
+      const flag = tokens[idx];
+      if (flag === '--no-pager' || flag === '--literal-pathspecs' || /^--(?:git-dir|work-tree)=/i.test(flag)) {
+        idx++;
+      } else if (flag === '-C' && idx + 1 < tokens.length) {
+        idx += 2;
+      } else {
+        return false;
+      }
+    }
+    const sub = (tokens[idx] || '').toLowerCase();
+    if (!READ_ONLY_GIT_SUBS.has(sub)) return false;
+    return !tokens.slice(idx + 1).some(t => /^--output(?:=|$)/i.test(t));
+  }
+  if (READ_ONLY_CMDS.has(bin)) {
+    if (bin === 'rg' && tokens.slice(1).some(t => /^--pre(?:-glob)?(?:=|$)/i.test(t))) return false;
+    return true;
+  }
+  return false;
+}
+
+function splitCommandSegments(cmd) {
+  const segments = [];
+  let cur = '';
+  let quote = '';
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    if (quote) {
+      cur += ch;
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === '\r' || ch === '\n' || ch === ';') {
+      if (cur.trim()) segments.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    if ((ch === '&' && cmd[i + 1] === '&') || (ch === '|' && cmd[i + 1] === '|')) {
+      if (cur.trim()) segments.push(cur.trim());
+      cur = '';
+      i++;
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) segments.push(cur.trim());
+  return segments;
+}
+
+function extractSegmentPaths(seg) {
+  const candidates = new Set();
+  for (const m of seg.matchAll(/"([^"]+)"/g)) {
+    const val = m[1].trim();
+    if (val) {
+      candidates.add(val);
+      for (const inner of val.matchAll(/'([^']+)'/g)) {
+        if (inner[1].trim()) candidates.add(inner[1].trim());
+      }
     }
   }
+  for (const m of seg.matchAll(/'([^']+)'/g)) {
+    const val = m[1].trim();
+    if (val) {
+      candidates.add(val);
+      for (const inner of val.matchAll(/"([^"]+)"/g)) {
+        if (inner[1].trim()) candidates.add(inner[1].trim());
+      }
+    }
+  }
+  for (const rawTok of seg.split(/[\s"'`(),;=<>{}[\]]+/)) {
+    const tok = rawTok.replace(/^[\\]+|[\\]+$/g, '');
+    if (tok) candidates.add(tok);
+  }
   return [...candidates].filter(c => /(?:assembled|showcase|(?:^|[\\/])(?:assets|Content)[\\/])/i.test(c));
+}
+
+function extractCommandPaths(cmd) {
+  const out = new Set();
+  for (const seg of splitCommandSegments(cmd)) {
+    if (isSafeReadOnlyCommand(seg)) continue;
+    for (const candidate of extractSegmentPaths(seg)) out.add(candidate);
+  }
+  return [...out];
+}
+
+function hasExistingDir(dirPath) {
+  try {
+    return fs.existsSync(dirPath) && fs.statSync(dirPath).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 function hasLabExemptAncestor(labRoot, assetDir, relSegments) {
@@ -50,7 +192,7 @@ function hasLabExemptAncestor(labRoot, assetDir, relSegments) {
   return false;
 }
 
-function findGatedAssetTarget(normPath) {
+function findGatedAssetTarget(normPath, workspace) {
   const srcMatch = normPath.match(/^(.*\/assets_source\/[^/]+\/[^/]+)\/(.+)$/i);
   if (srcMatch) {
     const assetDir = srcMatch[1];
@@ -75,17 +217,25 @@ function findGatedAssetTarget(normPath) {
   }
 
   if (/\/(?:assets_source|node_modules|dist|\.git)\//i.test(normPath)) return null;
-  const rtMatch = normPath.match(RUNTIME_ASSET_RE);
+  if (SRC_ASSETS_RE.test(normPath)) return null;
+  const rtMatch = normPath.match(RUNTIME_BASE_RE);
   if (rtMatch) {
     const root = rtMatch[1] || '';
     const runtimeBase = rtMatch[2];
     const category = rtMatch[3];
-    const id = rtMatch[4];
-    return {
-      kind: 'runtime_export',
-      assetDir: `${root}/assets_source/${category}/${id}`,
-      fallbackDir: `${root}/${runtimeBase}/${category}/${id}`
-    };
+    const restSegs = rtMatch[4].split('/').filter(Boolean);
+    if (restSegs.length === 0) return null;
+    const fileName = restSegs[restSegs.length - 1];
+    const id = restSegs.length === 1 ? path.parse(fileName).name : restSegs[0];
+    if (!id) return null;
+    const assetDir = `${root}/assets_source/${category}/${id}`;
+    const fallbackDir = `${root}/${runtimeBase}/${category}/${id}`;
+    const isVisualExt = VISUAL_ART_EXT_RE.test(fileName);
+    const isArtCategory = ART_CATEGORIES.has(category.toLowerCase());
+    const hasSourceMatch = hasExistingDir(assetDir) || Boolean(readStepGateReceipt(workspace, assetDir));
+    if ((isVisualExt && isArtCategory) || hasSourceMatch) {
+      return { kind: 'runtime_export', assetDir, fallbackDir };
+    }
   }
   return null;
 }
@@ -110,7 +260,7 @@ process.stdin.on('end', () => {
     }
     const cmdLine = args.CommandLine || args.command || '';
     if (typeof cmdLine === 'string' && cmdLine.trim()) {
-      if (GATE_TOOL_CMD_RE.test(cmdLine)) {
+      if (isSafeGateToolCommand(cmdLine) || isSafeReadOnlyCommand(cmdLine)) {
         return respond({ decision: 'allow' });
       }
       targets.push(...extractCommandPaths(cmdLine));
@@ -119,7 +269,7 @@ process.stdin.on('end', () => {
     for (const candidate of targets) {
       const absPath = path.resolve(cwd, candidate);
       const normPath = absPath.replace(/\\/g, '/');
-      const match = findGatedAssetTarget(normPath);
+      const match = findGatedAssetTarget(normPath, workspace);
       if (!match) continue;
 
       let receipt = readStepGateReceipt(workspace, match.assetDir);

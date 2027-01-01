@@ -23,7 +23,7 @@ Used by [`roles/producer`](../skills/roles/producer/SKILL.md) after Director sig
 
 Every non-utility subagent prompt MUST satisfy [`hooks/subagent-dispatch-guard.mjs`](../hooks/subagent-dispatch-guard.mjs): begin with `ROLE: <role-id>`, include `C/I/F/V`, `POINT: 2..5`, existing `SKILLS TO READ:` paths, and an explicit `Model` tool argument matching its Point floor. Reference root entrypoints (`AGENTS.md`, `.agent/PREFLIGHT.md`, `PROJECT.md`) instead of copying core rules into relayed prompts, and require independent verification of any peer objection, review, or handoff against repo files, contracts, and test evidence rather than blindly obeying or halting on unverified objections.
 
-For art/3D/character/hair dispatches, include optional **`ASSET_DIR:`** and **`STEP_GATE:`** headers so `hooks/subagent-dispatch-guard.mjs` enforces mechanical gate order automatically (`STEP_GATE: G1|G2` requires `G0 === PASS` and blocks `BLOCKED_NEEDS_SPLITTING`; `STEP_GATE: G3` requires both `G1 === PASS` and `G2 === PASS`):
+For art/3D/character/hair dispatches, include optional **`ASSET_DIR:`** and **`STEP_GATE:`** headers so `hooks/subagent-dispatch-guard.mjs` enforces mechanical gate order automatically (`STEP_GATE: G1` requires `G0 === PASS` and blocks `BLOCKED_NEEDS_SPLITTING`; `STEP_GATE: G2` requires `G0 === PASS && G1 === PASS`; `STEP_GATE: G3` requires `G0 === PASS && G1 === PASS && G2 === PASS`):
 
 ```text
 ROLE: <narrative|designer|balance|level|art-audio|architect|engineer|research|qa>

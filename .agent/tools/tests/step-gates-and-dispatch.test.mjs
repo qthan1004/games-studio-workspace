@@ -1141,3 +1141,250 @@ test('hooks: art-step-guard, write-guard extensions, sync-guard ITERATING strike
     assert.equal(fs.existsSync(path.join(HOOKS_DIR, rel)), true, `Missing hook script ${rel}`);
   }
 });
+
+test('R2 regressions: R2-01..R2-06 guards, step-gate state transitions, QC parser, and content=ROLE detection', t => {
+  const ws = makeTempDir('gs-r2-');
+  t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
+  const env = { STUDIO_WORKSPACE: ws };
+
+  const artGuard = path.join(HOOKS_DIR, 'art-step-guard.mjs');
+  const writeGuard = path.join(HOOKS_DIR, 'write-guard.mjs');
+  const syncGuard = path.join(HOOKS_DIR, 'sync-guard.mjs');
+  const stepGate = path.join(TOOLS_DIR, 'step-gate.mjs');
+
+  const runArtGuard = args => {
+    const res = runNode(artGuard, [], { env, input: JSON.stringify({ cwd: ws, toolCall: { args } }) });
+    assert.equal(res.status, 0);
+    return JSON.parse(res.stdout);
+  };
+
+  // R2-01: allow src/assets, non-visual Unity/audio files, and read-only shell commands; gate depth-2/3 visual exports & matched assets_source.
+  for (const safePath of [
+    'src/assets/theme.css',
+    'Projects/web/src/assets/weapons/sword.png',
+    'Projects/MyUnityGame/Assets/Scripts/Combat/Player.cs',
+    'Projects/MyUnityGame/Assets/Prefabs/Hero.prefab',
+    'Projects/demo/assets/audio/hit.wav',
+    'Projects/demo/assets/audio/bgm.ogg',
+    'Projects/demo/assets/weapons/sword.json',
+    'Projects/demo/Content/Shaders/toon.shader'
+  ]) {
+    assert.equal(runArtGuard({ Path: safePath }).decision, 'allow', `Expected allow for ${safePath}`);
+  }
+
+  for (const gatedPath of [
+    'Projects/demo/assets/weapons/depth2_blade.glb',
+    'Projects/demo/public/assets/icons/potion.png',
+    'Projects/demo/Content/hair/bangs.fbx'
+  ]) {
+    assert.equal(runArtGuard({ Path: gatedPath }).decision, 'deny', `Expected deny for ${gatedPath}`);
+  }
+  assert.equal(runArtGuard({ CommandLine: 'blender -b --python exp.py -- --out Projects/demo/assets/weapons/depth2_blade.glb' }).decision, 'deny');
+
+  // Existing assets_source/<cat>/<id> gates matching custom-category or non-visual runtime target until G0+G1 PASS.
+  const customSrc = path.join(ws, 'Projects', 'demo', 'assets_source', 'custom_mounts', 'steed');
+  fs.mkdirSync(customSrc, { recursive: true });
+  assert.equal(runArtGuard({ Path: 'Projects/demo/assets/custom_mounts/steed/steed.glb' }).decision, 'deny');
+  assert.equal(runArtGuard({ Path: 'Projects/demo/assets/custom_mounts/steed/meta.json' }).decision, 'deny');
+
+  // Unlock depth-2 runtime export once matching assets_source/<cat>/<id> passes G0+G1.
+  const d2Src = path.join(ws, 'Projects', 'demo', 'assets_source', 'weapons', 'depth2_blade');
+  const d2Receipt = getStepGateReceiptPath(ws, d2Src);
+  fs.mkdirSync(path.dirname(d2Receipt), { recursive: true });
+  fs.writeFileSync(d2Receipt, JSON.stringify({ status: 'PASS', gates: { G0: { status: 'PASS' }, G1: { status: 'PASS' } } }), 'utf8');
+  assert.equal(runArtGuard({ Path: 'Projects/demo/assets/weapons/depth2_blade.glb' }).decision, 'allow');
+
+  // R2-01 & R2-03: read-only single-line commands allowed; redirections, pipes, multi-line/chained scripts, and node -e/--eval/-p/--print denied.
+  for (const roCmd of [
+    'git status',
+    'git diff -- Projects/demo/public/assets/icons/potion.png',
+    'git log -n 3 -- Projects/demo/public/assets/icons/potion.png',
+    'git show HEAD:Projects/demo/public/assets/icons/potion.png',
+    'Get-Content Projects/demo/public/assets/icons/potion.png',
+    'Get-ChildItem Projects/demo/public/assets/icons/potion.png',
+    'Select-String foo Projects/demo/public/assets/icons/potion.png',
+    'Test-Path Projects/demo/public/assets/icons/potion.png',
+    'ls Projects/demo/public/assets/icons/potion.png',
+    'cat Projects/demo/public/assets/icons/potion.png',
+    'rg foo Projects/demo/public/assets/icons/potion.png',
+    'dir Projects/demo/public/assets/icons/potion.png',
+    'git status; git diff Projects/demo/public/assets/icons/potion.png',
+    'node .agent/tools/step-gate.mjs status --asset-dir assets_source/weapons/r2_sword',
+    'node --no-warnings .agent/tools/step-gate.mjs status --asset-dir assets_source/weapons/r2_sword',
+    'node .agent/tools/dept-gate.mjs --role art-audio --project Projects/demo --handoff h.md --touched public/assets/icons/potion.png',
+    'node .agent/tools/check-modular-assembly.mjs --graph g.json --runtime Projects/demo/public/assets/icons/potion.png'
+  ]) {
+    assert.equal(runArtGuard({ CommandLine: roCmd }).decision, 'allow', `Expected allow for cmd: ${roCmd}`);
+  }
+
+  for (const bypassCmd of [
+    'Get-Content a.txt > Projects/demo/public/assets/icons/potion.png',
+    'cat a.txt >> Projects/demo/public/assets/icons/potion.png',
+    'git diff --output=Projects/demo/public/assets/icons/potion.png',
+    'cat a.txt | Set-Content Projects/demo/public/assets/icons/potion.png',
+    'node .agent/tools/step-gate.mjs status --asset-dir assets_source/weapons/r2_sword\nCopy-Item a.glb assets_source/weapons/r2_sword/3d/assembled/sword.glb',
+    'node .agent/tools/step-gate.mjs status --asset-dir assets_source/weapons/r2_sword; Copy-Item a.glb assets_source/weapons/r2_sword/3d/assembled/sword.glb',
+    'node .agent/tools/step-gate.mjs status --asset-dir assets_source/weapons/r2_sword && cp a.glb assets_source/weapons/r2_sword/3d/assembled/sword.glb',
+    'node -e "fs.writeFileSync(\'assets_source/weapons/r2_sword/3d/assembled/sword.glb\',\'x\')" .agent/tools/step-gate.mjs',
+    'node --eval "fs.writeFileSync(\'assets_source/weapons/r2_sword/3d/assembled/sword.glb\',\'x\')" .agent/tools/step-gate.mjs',
+    'node -p "fs.writeFileSync(\'assets_source/weapons/r2_sword/3d/assembled/sword.glb\',\'x\')" .agent/tools/step-gate.mjs',
+    'node --print "fs.writeFileSync(\'assets_source/weapons/r2_sword/3d/assembled/sword.glb\',\'x\')" .agent/tools/step-gate.mjs',
+    'node .agent/tools/step-gate.mjs status --asset-dir assets_source/weapons/r2_sword > assets_source/weapons/r2_sword/3d/assembled/out.glb',
+    'git status; Copy-Item a.glb assets_source/weapons/r2_sword/3d/assembled/sword.glb'
+  ]) {
+    assert.equal(runArtGuard({ CommandLine: bypassCmd }).decision, 'deny', `Expected deny for cmd: ${bypassCmd}`);
+  }
+
+  // R2-02: intake-split G0 cannot unlock non-splitting workflows, hair-npr requires locked G0 hairMethod, and failed checks never mutate workflow.
+  const r2SplitDir = path.join(ws, 'assets_source', 'weapons', 'r2_split_guard');
+  fs.mkdirSync(path.join(r2SplitDir, 'proof'), { recursive: true });
+  const p1 = path.join(r2SplitDir, 'proof', 'p1.png');
+  const p2 = path.join(r2SplitDir, 'proof', 'p2.png');
+  fs.writeFileSync(p1, makePng(64, 64, { alpha: true, fill: 15 }));
+  fs.writeFileSync(p2, makePng(64, 64, { alpha: true, fill: 25 }));
+  const solidA = path.join(r2SplitDir, 'blade_a.glb');
+  const solidB = path.join(r2SplitDir, 'blade_b.glb');
+  fs.writeFileSync(solidA, makeSolidGlb({ depth: 10, tip: 2, withUv: true, withMat: true }));
+  fs.writeFileSync(solidB, makeSolidGlb({ depth: 12, tip: 3, withUv: true, withMat: true }));
+  writeQcPair(path.join(r2SplitDir, 'qc_evidence'), 'blade_qc');
+  const proofCsv = `${p1},${p2}`;
+
+  let res = runNode(stepGate, ['check', '--workflow', 'intake-split', '--gate', 'G0', '--asset-dir', r2SplitDir, '--piece', 'blade', '--json'], { env });
+  assert.equal(res.status, 0);
+  for (const wf of ['modular-3d', 'character-fit', 'hair-npr']) {
+    res = runNode(stepGate, ['check', '--workflow', wf, '--gate', 'G1', '--asset-dir', r2SplitDir, '--target', solidA, '--proof', proofCsv, '--json'], { env });
+    assert.equal(res.status, 1, `Expected splitting G0 to block ${wf} G1`);
+    assert.match(JSON.parse(res.stdout).errors[0], /non-splitting G0 PASS/);
+    assert.equal(readStepGateReceipt(ws, r2SplitDir).workflow, 'intake-split');
+  }
+
+  // Even after adding an RGBA part, splitting G0 still blocks until non-splitting G0 runs; modular-3d G0 cannot unlock hair-npr G1.
+  fs.mkdirSync(path.join(r2SplitDir, 'parts'), { recursive: true });
+  fs.writeFileSync(path.join(r2SplitDir, 'parts', 'blade.png'), makePng(64, 64, { alpha: true, fill: 50 }));
+  res = runNode(stepGate, ['check', '--workflow', 'intake-split', '--gate', 'G0', '--asset-dir', r2SplitDir, '--piece', 'blade', '--json'], { env });
+  assert.equal(res.status, 0);
+  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', r2SplitDir, '--target', solidA, '--proof', proofCsv, '--json'], { env });
+  assert.equal(res.status, 1);
+  assert.equal(readStepGateReceipt(ws, r2SplitDir).workflow, 'intake-split');
+
+  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G0', '--asset-dir', r2SplitDir, '--piece', 'blade', '--json'], { env });
+  assert.equal(res.status, 0);
+  res = runNode(stepGate, ['check', '--workflow', 'hair-npr', '--gate', 'G1', '--asset-dir', r2SplitDir, '--target', solidA, '--proof', proofCsv, '--json'], { env });
+  assert.equal(res.status, 1);
+  assert.match(JSON.parse(res.stdout).errors[0], /locked hairMethod/);
+  assert.equal(readStepGateReceipt(ws, r2SplitDir).workflow, 'modular-3d');
+
+  // R2-04: G1 failure or new targetSha256 invalidates pieces[p].G2 and blocks G3; stale G2 timestamp blocks G3; sync-guard checks receipt.pieces.
+  const reopenPath = path.join(r2SplitDir, 'reopen.json');
+  fs.writeFileSync(reopenPath, JSON.stringify({ ok: true, tris: 24, materials_ok: true }));
+  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', r2SplitDir, '--target', solidA, '--proof', proofCsv, '--json'], { env });
+  assert.equal(res.status, 0);
+  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G2', '--asset-dir', r2SplitDir, '--target', solidA, '--proof', proofCsv, '--json'], { env });
+  assert.equal(res.status, 0);
+  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G3', '--asset-dir', r2SplitDir, '--single-piece-delivery', '--reopen-report', reopenPath, '--json'], { env });
+  assert.equal(res.status, 0);
+
+  // Failing G1 re-run marks G2 stale and blocks G3.
+  const flatGlb = path.join(r2SplitDir, 'flat.glb');
+  fs.writeFileSync(flatGlb, makeSolidGlb({ flatZ: true }));
+  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', r2SplitDir, '--target', flatGlb, '--proof', proofCsv, '--json'], { env });
+  assert.equal(res.status, 1);
+  let rec = readStepGateReceipt(ws, r2SplitDir);
+  assert.equal(rec.pieces.blade.G2.status, 'STALE_G1_RERUN');
+  assert.equal(rec.gates.G2.status, 'STALE_G1_RERUN');
+  assert.equal(rec.gates.G3.status, 'STALE_G1_RERUN');
+  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G3', '--asset-dir', r2SplitDir, '--single-piece-delivery', '--reopen-report', reopenPath, '--json'], { env });
+  assert.equal(res.status, 1);
+
+  // Passing G1 + G2 on solidA, then passing G1 on different solidB invalidates G2 and blocks G3 until G2 re-runs.
+  assert.equal(runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', r2SplitDir, '--target', solidA, '--proof', proofCsv, '--json'], { env }).status, 0);
+  assert.equal(runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G2', '--asset-dir', r2SplitDir, '--target', solidA, '--proof', proofCsv, '--json'], { env }).status, 0);
+  assert.equal(runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', r2SplitDir, '--target', solidB, '--proof', proofCsv, '--json'], { env }).status, 0);
+  rec = readStepGateReceipt(ws, r2SplitDir);
+  assert.equal(rec.pieces.blade.G2.status, 'STALE_G1_RERUN');
+  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G3', '--asset-dir', r2SplitDir, '--single-piece-delivery', '--reopen-report', reopenPath, '--json'], { env });
+  assert.equal(res.status, 1);
+
+  // Re-run G2 on solidB -> G3 passes; then tamper G2.ts older than G1.ts -> G3 fails.
+  assert.equal(runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G2', '--asset-dir', r2SplitDir, '--target', solidB, '--proof', proofCsv, '--json'], { env }).status, 0);
+  assert.equal(runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G3', '--asset-dir', r2SplitDir, '--single-piece-delivery', '--reopen-report', reopenPath, '--json'], { env }).status, 0);
+  const r2RecPath = getStepGateReceiptPath(ws, r2SplitDir);
+  const staleTsRec = JSON.parse(fs.readFileSync(r2RecPath, 'utf8'));
+  staleTsRec.pieces.blade.G1.ts = '2027-01-01T12:00:00.000Z';
+  staleTsRec.pieces.blade.G2.ts = '2027-01-01T11:59:59.000Z';
+  fs.writeFileSync(r2RecPath, JSON.stringify(staleTsRec), 'utf8');
+  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G3', '--asset-dir', r2SplitDir, '--single-piece-delivery', '--reopen-report', reopenPath, '--json'], { env });
+  assert.equal(res.status, 1);
+  assert.ok(JSON.parse(res.stdout).errors.some(e => /stale G2 timestamp/i.test(e)));
+
+  // sync-guard catches piece-level ITERATING in receipt.pieces even when top-level status and gates are PASS.
+  for (const pieceState of [
+    { G1: { status: 'ITERATING' }, G2: { status: 'PASS' } },
+    { G1: { status: 'PASS' }, G2: { status: 'ITERATING' } }
+  ]) {
+    fs.writeFileSync(r2RecPath, JSON.stringify({
+      assetDir: r2SplitDir,
+      slug: getStepGateSlug(ws, r2SplitDir),
+      status: 'PASS',
+      updatedAt: new Date().toISOString(),
+      gates: { G0: { status: 'PASS' }, G1: { status: 'PASS' }, G2: { status: 'PASS' } },
+      pieces: { guard: pieceState }
+    }), 'utf8');
+    res = runNode(syncGuard, [], { env, input: JSON.stringify({ cwd: ws, terminationReason: 'NO_TOOL_CALL', lastResponse: 'Done.' }) });
+    assert.equal(JSON.parse(res.stdout).decision, 'continue');
+  }
+
+  // R2-05: reject ĐÚNG SAI / ĐÚNG KHÔNG?, accept _ĐÚNG_, and accept - Giải pháp Delta (vòng 2): ... without Bước tiếp.
+  const qcDir = path.join(ws, 'qc_r2');
+  for (const [stem, verdictLine] of [
+    ['accent_dung_sai', 'Kết luận: ĐÚNG SAI'],
+    ['accent_dung_khong', 'Kết luận: ĐÚNG KHÔNG?']
+  ]) {
+    const pair = writeQcPair(qcDir, stem, { verdictLine });
+    const parsed = validateQcPair(pair.mdPath);
+    assert.equal(parsed.ok, false, `Expected ${verdictLine} to fail`);
+    assert.notEqual(parsed.verdict, 'PASS');
+  }
+  for (const [stem, verdictLine] of [
+    ['underscore_dung', 'Kết luận: _ĐÚNG_'],
+    ['underscore_dung_note', 'Kết luận: _ĐÚNG_ (khớp tỷ lệ)'],
+    ['bold_dung_note', 'Kết luận: **ĐÚNG** (đạt chuẩn)']
+  ]) {
+    const pair = writeQcPair(qcDir, stem, { verdictLine });
+    const parsed = validateQcPair(pair.mdPath);
+    assert.equal(parsed.ok, true, `Expected ${verdictLine} to pass: ${JSON.stringify(parsed.errors)}`);
+    assert.equal(parsed.verdict, 'PASS');
+  }
+  const deltaV2 = writeQcPair(qcDir, 'delta_v2', {
+    lines: [
+      '# QC vòng 2',
+      '- Kết luận: CẦN CHỈNH',
+      '- Vì sao: Lưỡi kiếm hơi mỏng ở giữa.',
+      '- Giải pháp Delta (vòng 2): Tăng độ dày sống lưỡi lên 6mm.',
+      '- Ghi chú: Chụp lại 2 góc clay.'
+    ]
+  });
+  const deltaV2Res = validateQcPair(deltaV2.mdPath);
+  assert.equal(deltaV2Res.ok, true, JSON.stringify(deltaV2Res.errors));
+  assert.equal(deltaV2Res.verdict, 'NEEDS_REVISION');
+
+  // R2-06: write-guard and sync-guard recognize content=ROLE: subagent message wrapper.
+  const runWriteRaw = (lastUserInput, filePath) => {
+    const out = runNode(writeGuard, [], { input: JSON.stringify({ cwd: ws, lastUserInput, toolCall: { args: { Path: filePath } } }) });
+    return JSON.parse(out.stdout).decision;
+  };
+  assert.equal(runWriteRaw('[Message] timestamp=2027-01-01T06:00:00Z sender=abc priority=HIGH content=ROLE: qa\nTASK: review', 'src/main.js'), 'deny');
+  assert.equal(runWriteRaw('[Message] sender=abc content=ROLE: engineer\nTASK: fix', 'departments/02_game_design/combat.md'), 'deny');
+  assert.equal(runWriteRaw('[Message] sender=abc content=ROLE: engineer\nTASK: fix', 'src/main.js'), 'allow');
+
+  res = runNode(syncGuard, [], {
+    env,
+    input: JSON.stringify({
+      cwd: ws,
+      terminationReason: 'NO_TOOL_CALL',
+      lastUserInput: '[Message] sender=abc content=ROLE: art-audio\nTASK: sculpt',
+      lastResponse: 'Done.'
+    })
+  });
+  assert.equal(JSON.parse(res.stdout).decision, 'allow');
+});
