@@ -1,8 +1,8 @@
 # Hướng Dẫn Vận Hành AI Game Studio Workspace
 
-> **Phiên bản:** `2.0.0` | **Cập nhật:** `2027-01-01`
+> **Phiên bản:** `2.1.0` | **Cập nhật:** `2027-01-01`
 > Tài liệu thực chiến dành cho **Studio Director** (chủ dự án).
-> Đọc thêm: [artist-gate-and-skill-routing-guide.md](artist-gate-and-skill-routing-guide.md) *(khóa cứng Gate/Evidence, Skill Map đầu lượt, sàn `Point 1–5` & 5 hộp đồ nghề Artist `W1..W5`)* · [game-studio-architecture-blueprint.md](game-studio-architecture-blueprint.md).
+> Đọc thêm: [artist-gate-and-skill-routing-guide.md](artist-gate-and-skill-routing-guide.md) *(khóa cứng Gate/Evidence, Dual-Track Artist QA `>= 95%`, `Author != Judge`, sàn `Point 1–5` & workflows `W1..W6`)* · [game-studio-architecture-blueprint.md](game-studio-architecture-blueprint.md).
 
 ---
 
@@ -17,7 +17,7 @@
 3. **Đội Hình Phòng Ban, `2-Ring Verification` & Chốt Cơ Khí (`Point >= 2`):**
    - Đầu mỗi lượt chính, hook `skill-map-reminder.mjs` tự nhắc bản đồ skill để Agent chỉ đọc `1–4` mục khớp ngữ cảnh và in **`Matched Skills & Workflows: [...]`** ngay dòng đầu.
    - Chỉ `Point 1` (hỏi đáp hoặc sửa 1–2 dòng chữ) mới làm trực tiếp. Từ `Point >= 2`, phiên chính bắt buộc giữ vai **`producer`**: gọi Sub-agent có gắn thẻ `ROLE:`, `C/I/F/V`, `POINT:` và `Model` tường minh qua chốt `subagent-dispatch-guard.mjs` (cấm `"inherit"`, khóa sàn **`Point >= 4`** cho mọi tác vụ Artist / 2D-3D / Blender / Character / Visual-QA).
-   - **Kiểm chứng 2 vòng (`2-Ring`) + `step-gate.mjs`:** Phòng ban tự lặp nội bộ qua `dept-gate.mjs` (`<= 3` vòng → handoff `<= 30` dòng hoặc báo `🚨 Andon`), riêng tài sản 2D/3D/Character phải qua chuỗi cổng `G0 -> G4` của `step-gate.mjs` cùng cặp `qc_evidence/` (`5–10` dòng tiếng Việt) rồi xóa sạch khi approve — xem chi tiết tại [artist-gate-and-skill-routing-guide.md](artist-gate-and-skill-routing-guide.md). Vòng ngoài `producer` chốt bằng `producer-reducer.mjs`, `3`-sample SSOT spot-check và `adversarial-review` phiên độc lập trước khi merge.
+   - **Kiểm chứng 2 vòng (`2-Ring`) + Dual-Track Artist QA `>= 95%` (`art-qa-measure.mjs` + `step-gate.mjs`):** Phòng ban tự lặp nội bộ qua `dept-gate.mjs` (`<= 3` vòng → handoff `<= 30` dòng hoặc báo `🚨 Andon`). Riêng tài sản 2D/3D/Character phải tách độc lập tác giả (`ROLE: art-audio`) và người chấm phiên mới (`ROLE: art-qa`, sàn `Point >= 4`, khóa `Author != Judge` bằng lifecycle hooks), đo kép `min(Track_A, Track_B) >= 95.0%` không bù trừ chéo, xuất `qc_evidence/<stem>.{png,md,qa.json}` (`5–12` dòng tiếng Việt), giữ bền `Human Audit Pack` trong `proof/` và xóa sạch `qc_evidence/` ở `G4` khi approve — xem chi tiết tại [artist-gate-and-skill-routing-guide.md](artist-gate-and-skill-routing-guide.md). Vòng ngoài `producer` chốt bằng `producer-reducer.mjs`, `3`-sample SSOT spot-check và `adversarial-review` phiên độc lập trước khi merge.
 4. **Phân Tách Ngôn Ngữ Rõ Ràng & Điền Đủ Dữ Liệu Phòng Ban:**
    - **Tiếng Việt** *(giữ nguyên thuật ngữ chuyên môn, tên biến và mã ID tiếng Anh)*: Trò chuyện, bản `Overview Plan`, ghi chú `qc_evidence/<stem>.md`, và **toàn bộ tài liệu sống của dự án** (`PROJECT.md`, `STYLE_ANCHOR.md`, `departments/MOC.md`, và `departments/01..06`). Mọi phòng ban có liên quan tới dự án đều phải có tài liệu thực chất — cấm bỏ trống thư mục rỗng.
    - **Tiếng Anh**: Toàn bộ `SKILL.md`, `workflows/*.md`, mã nguồn, comment 1 dòng, khoá JSON/YAML, Conventional Commits và tiêu đề 3 mục trong MR (`Name`, `Agent`, `Description`).
@@ -40,7 +40,7 @@ flowchart LR
 
 - Sau khi ông trả lời ngắn gọn và duyệt bản **Overview Plan**, `producer` sẽ tự động:
   1. Dựng sub-repo độc lập tại `Projects/<slug>/` (`bootstrap-game.mjs`).
-  2. Chạy `gh-studio.mjs repo-init` tạo repo `private` riêng trên GitHub, tự động đăng ký `Projects/<slug>` làm **Git Submodule** trong `.gitmodules` của Workspace, gắn bộ nhãn 10 phòng ban (`Producer`, `Research`, `Narrative`, `Design`, `Balance`, `Level`, `Art-Audio`, `Architect`, `Engineer`, `QA`), tạo Milestone `M1-Foundation`, nối bảng GitHub Project v2 và bẻ các đầu việc thành **GitHub Issues**.
+  2. Chạy `gh-studio.mjs repo-init` tạo repo `private` riêng trên GitHub, tự động đăng ký `Projects/<slug>` làm **Git Submodule** trong `.gitmodules` của Workspace, gắn bộ nhãn 11 phòng ban (`Producer`, `Research`, `Narrative`, `Design`, `Balance`, `Level`, `Art-Audio`, `Architect`, `Engineer`, `QA`, `Art-QA`), tạo Milestone `M1-Foundation`, nối bảng GitHub Project v2 và bẻ các đầu việc thành **GitHub Issues**.
   3. Tách nhánh làm việc từ `main`, phóng dàn Sub-agent các phòng ban viết đầy đủ tài liệu tiếng Việt vào `departments/01..06` + `registry.yaml` + code nền tảng + test, đóng ngay các Issue đã hoàn tất (`gh-studio.mjs close`), mở MR chuẩn và chạy phiên `adversarial-review` độc lập (nếu `clean` tự động merge vào `main`; nếu trượt 3–4 phiên liên tiếp thì reject, báo ông và rà soát lại `overview-plan.md`).
 
 ### 2.2. Giao thêm tính năng / chỉnh sửa cho dự án đã có
@@ -48,8 +48,8 @@ flowchart LR
 
 - Producer sẽ cử `research` chạy `local-scout.mjs` đọc hồ sơ hiện tại của `Projects/<slug>/`, trình **Overview Plan** gọn gàng, đợi ông chốt rồi mới tạo GitHub Issues và gọi các phòng ban liên quan vào làm đồng thời.
 
-### 2.3. Điều phối Artist 2D/3D, Step-Gate & Anime Character Lab (`W1..W5`)
-- Toàn bộ quy trình kiểm kê/tách mảnh 2D (`W1`), dựng modular 3D (`W2`), nhân vật đa góc (`W3`), tóc & shader NPR (`W4`), phòng lab anime 3D (`W5`), cách đọc cặp `qc_evidence/` `5–10` dòng và **4 mẫu câu ra lệnh thực tế** đều được gom gọn tại [artist-gate-and-skill-routing-guide.md](artist-gate-and-skill-routing-guide.md).
+### 2.3. Điều phối Artist 2D/3D, Dual-Track `art-qa >= 95%`, Step-Gate & Anime Lab (`W1..W6`)
+- Toàn bộ quy trình kiểm kê/tách mảnh 2D (`W1`), dựng modular 3D (`W2`), nhân vật đa góc (`W3`), tóc & shader NPR (`W4`), phòng lab anime 3D (`W5`), thẩm định độc lập `ROLE: art-qa` `Track A (H1)` / `Track B (H2)` (`W6a`/`W6b`), cách đọc `qc_evidence/` `5–12` dòng và **4 mẫu câu ra lệnh thực tế** đều được gom gọn tại [artist-gate-and-skill-routing-guide.md](artist-gate-and-skill-routing-guide.md).
 
 ### 2.4. Khoá tài liệu chuẩn, Đồng bộ ngược & Dạy "Gu"
 - **Khoá GDD đã duyệt:** *"Khoá `status: locked` cho bản GDD này nhé"* → Hook `write-guard.mjs` sẽ chặn và hỏi ý ông nếu về sau có Agent định sửa vào.
@@ -74,9 +74,13 @@ node .agent/tools/gh-studio.mjs mr-merge --repo <owner>/<slug> --pr 1 --delete-b
 node --no-warnings .agent/tools/local-scout.mjs --intent overview --project Projects/<slug> --json
 node --no-warnings .agent/tools/local-scout.mjs --intent contract --project Projects/<slug> --query "<symbol-or-id>" --json
 
-# 3. Step-Gate cho tài sản 2D/3D/Character/Hair (G0 -> G4) & kiểm lắp ráp Modular
+# 3. Dual-Track Artist QA (>= 95%), Step-Gate (G0 -> G4, reset-andon) & kiểm lắp ráp Modular
+node .agent/tools/art-qa-measure.mjs lint-submission --asset-dir <dir> --submission <dir>/proof/<piece>_g1_submission.json --json
+node .agent/tools/art-qa-measure.mjs measure --asset-dir <dir> --submission <dir>/proof/<piece>_g1_submission.json --out-stem <piece>_g1 --json
+node .agent/tools/art-qa-measure.mjs verify-report --asset-dir <dir> --submission <dir>/proof/<piece>_g1_submission.json --qa-report <dir>/qc_evidence/<piece>_g1.qa.json --json
 node .agent/tools/step-gate.mjs check --workflow <intake-split|modular-3d|character-fit|hair-npr> --gate G0 --asset-dir <dir> --piece <piece> --json
 node .agent/tools/step-gate.mjs status --asset-dir <dir> --json
+node .agent/tools/step-gate.mjs reset-andon --asset-dir <dir> --piece <piece> --gate G1 --reason "<Director decision>" --json
 node .agent/tools/step-gate.mjs prune-qc --asset-dir <dir> --approved --dry-run --json
 node .agent/tools/step-gate.mjs prune-qc --asset-dir <dir> --approved --json
 node .agent/tools/check-modular-assembly.mjs --graph <dir>/assembly_graph.json --runtime <asset.glb> --json

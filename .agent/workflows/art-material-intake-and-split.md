@@ -1,20 +1,20 @@
 ---
 name: art-material-intake-and-split
-version: "1.0.0"
+version: "1.1.0"
 released: "2027-01-01"
-description: Hands-on G0-G1 tactical workflow to inventory separated RGBA sub-materials, classify reference marks via the 5-row component table, halt for Director-approved splitting when parts are missing, and verify single-sheet RGBA cutouts with dark/light checks, 2D replay, and paired qc_evidence/.
+description: Hands-on G0-G1 tactical workflow to inventory separated RGBA sub-materials, classify reference marks via the 5-row component table, halt for Director-approved splitting when parts are missing, and submit single-sheet RGBA cutouts (proof/*_g1_submission.json) to independent ROLE: art-qa (W6a/W6b >= 95% dual-track).
 ---
 
 # Workflow W1: Art Sub-Material Intake & Single-Sheet Split (`G0 -> G1`)
 
-Used by [modular-asset-gen](../skills/general/modular-asset-gen/SKILL.md), [character-gen](../skills/general/character-gen/SKILL.md), and [art-audio](../skills/roles/art-audio/SKILL.md) before any 3D modeling or assembly begins. **Lock Step-Gates & Evidence via `step-gate.mjs`; keep splitting and cutout solutions free.**
+Used by [modular-asset-gen](../skills/general/modular-asset-gen/SKILL.md), [character-gen](../skills/general/character-gen/SKILL.md), and [art-audio](../skills/roles/art-audio/SKILL.md) before any 3D modeling or assembly begins, and graded independently by [art-qa](../skills/roles/art-qa/SKILL.md) ([W6a](art-qa-visual-match.md) + [W6b](art-qa-3d-specialist.md)). **Lock Step-Gates & `Author != Judge` Evidence via `step-gate.mjs`; keep splitting and cutout solutions free.**
 
 ## Free Tactical Toolbox vs Hard `step-gate.mjs` Goals
 
 | Stage | Free Tactical Solutions & Anti-Traps | Hard Goal Verified by `step-gate.mjs` |
 |---|---|---|
 | **G0 · Intake & 1-Piece Lock** | Scan existing `2d/parts/`, `parts/`, `plates/` for RGBA plates; classify every visual mark via the 5-row table below; define `bleed_px` and non-interleaving `z_index`. **Anti-Trap:** Retroactively slicing a flat composite painting by color (`Whole -> Split`). | `step-gate.mjs check --gate G0`: Finds valid RGBA sub-materials and locks `active_piece` (`1` part). If `0` RGBA parts exist for 3D/character/hair workflows -> returns **`BLOCKED_NEEDS_SPLITTING`** and halts `G1+`. |
-| **G1 · Single-Sheet RGBA Cutout & Replay** | Freely pick any local segmentation/diffusion workflow, vector/raster painting tool, or `image-generator` (provider-neutral examples) using **`1-Call-Per-Sheet`** on a flat keyable backdrop with hidden `bleed_px` tabs. **Anti-Trap:** Baked checkerboards, VFX glow halos, drop shadows, or UI text baked into art. | `step-gate.mjs check --workflow intake-split --gate G1 --mode 2d`: Decoded PNG/WebP with true alpha (`hasAlpha === true`), width/height multiples of `4`, dark+light backdrop proof, 2D `--verify` replay (when modular 2D), and paired `5–10`-line Vietnamese `qc_evidence/<stem>.{png,md}`. |
+| **G1 · Single-Sheet RGBA Cutout & Replay** | Freely pick any local segmentation/diffusion workflow, vector/raster painting tool, or `image-generator` (provider-neutral examples) using **`1-Call-Per-Sheet`** on a flat keyable backdrop with hidden `bleed_px` tabs. Author submits `proof/<part_id>_g1_submission.json` (`>= 2` unique `>= 256x256` `macro_crops`, dark/light `visual_sheets`, `color_swatches`, `aperture_rois`); banned from `qc_evidence/` & `G1`/`prune-qc`. **Anti-Trap:** Baked checkerboards, VFX glow halos, drop shadows, or UI text baked into art. | Fresh `Point >= 4` `ROLE: art-qa` runs `art-qa-measure.mjs` ([W6a](art-qa-visual-match.md) + [W6b](art-qa-3d-specialist.md)) -> writes `qc_evidence/<stem>.qa.json` + `5–12`-line Vietnamese `qc_evidence/<stem>.md`. `producer` runs `step-gate.mjs check --workflow intake-split --gate G1 --mode 2d`: true alpha (`hasAlpha === true`), mult-of-4, 2D `--verify` replay (when modular), `min(Track A, Track B) >= 95.0%`, `0` Hard Vetoes. |
 
 ---
 
@@ -53,21 +53,19 @@ node .agent/tools/step-gate.mjs check --workflow intake-split --gate G0 --asset-
 2. **Dark & Light Backdrop Verification:** Composite the isolated RGBA cutout over both a **dark** (`#14161A`) and a **light** (`#E8ECEF`) neutral backdrop at native resolution (save as `proof/<part_id>_dark_light.png`). Reject halo fringes, semi-transparent holes, clipped tips, baked checkerboards, or baked UI text.
 3. **2D Assembly Replay (`--verify`):** When building modular 2D assets, assemble via the project's deterministic compositor and run `--verify` (exit `0`, `verified: true`, `provenance.json`) per [2D assembly replay](modular-asset-assembly.md#2d-assembly-replay).
 
-## Step 4 (`G1` Gate & Paired `qc_evidence/`) — Verify, Retry (`<= 3x`) & Prune at `G4`
+## Step 4 (`G1` Author Submission, Independent `art-qa` & `G4` Prune)
 
-1. **Write Paired `qc_evidence/<stem>.{png,md}`:** Save the visual review plate (`qc_evidence/<stem>.png`) next to a **`5–10` non-empty line Vietnamese** Markdown note (`qc_evidence/<stem>.md`) containing:
-   - `Kết luận: ĐÚNG | SAI | CẦN CHỈNH`
-   - `Vì sao / Lý do:` concrete silhouette, alpha edge, `bleed_px`, and dark/light backdrop findings
-   - `Prompt / Solution Delta:` exact parameter/method adjustment (`Delta` / `Bước tiếp` / `CHỜ DUYỆT`)
-2. **Run `step-gate.mjs` G1:**
+1. **`ROLE: art-audio` Author Submission (`Author != Judge`):** Save `proof/<part_id>_dark_light.png`, `>= 2` unique `>= 256x256` `macro_crops`, and `proof/<part_id>_g1_submission.json` (`schema_version: 1`, `workflow: "intake-split"`, `gate: "G1"`, `piece`, `mode: "2d"`, `target_path`, `target_sha256`, `visual_sheets`, `macro_crops`, `paired_views`, `color_swatches`, `aperture_rois`). Author is **banned** (`write-guard.mjs` / `art-step-guard.mjs`) from writing `qc_evidence/` or running `step-gate.mjs check --gate G1` / `prune-qc`.
+2. **Fresh-Session `ROLE: art-qa` (`Point >= 4`):** `producer` dispatches `art-qa` (`ASSET_DIR:`, `TARGET_SHA256:`) to run `art-qa-measure.mjs` ([W6a](art-qa-visual-match.md) + [W6b](art-qa-3d-specialist.md)) and write `qc_evidence/<stem>.qa.json` + `5–12` non-empty Vietnamese lines in `qc_evidence/<stem>.md` (`- Kết luận: ĐÚNG | SAI | CẦN CHỈNH`, `- Điểm khớp: Track A ...% | Track B ...%`, optional `- Giải trình góc nhìn:`, mandatory `- Trace gốc lỗi:` on `< 95%`/fail, `- Prompt / Solution Delta:`).
+3. **`producer` Mechanical Gate (`G1`) & Retry (`<= 3x`):**
 
 ```bash
 node .agent/tools/step-gate.mjs check --workflow intake-split --gate G1 --asset-dir <asset-dir> --piece <part_id> --mode 2d \
   --target 2d/parts/<part_id>.png --proof proof/<part_id>_dark_light.png --qc-pair qc_evidence/<stem>.md --json
 ```
 
-3. **Retry & Solution Switching (`<= 3x`):** If `G1` returns `ITERATING`, freely switch splitting tools, matting parameters, or redraw methods up to `3` attempts (`andonRecommended: true` -> raise `🚨 Andon` to `producer`/Director).
-4. **G4 Cleanup on Approval:** Once the finished asset is approved by the Director, delete temporary QC pairs immediately via:
+   Verifies provenance (`qaConversationId !== authorConversationId`), `min(Track A, Track B) >= 95.0%`, `>= 90%` per-subscore floor, `<= +5.0%` inflation cap, and `11` Hard Vetoes (`BAKED_CHECKERBOARD_DETECTED`, `COLOR_DELTA_E_BREACH`, etc.). If `ITERATING`, author fixes the `4-Layer Fault Trace` root layer freely across `<= 3` loops (`andonRecommended: true` -> `🚨 Andon`).
+4. **`G4` Cleanup on Approval (Persistent `Human Audit Pack`):** Upon Director approval, `producer` deletes temporary `qc_evidence/` while preserving `proof/` for `H1`/`H2` random spot-checks (`False-Pass Ratchet` on any escaped defect):
 
 ```bash
 node .agent/tools/step-gate.mjs prune-qc --asset-dir <asset-dir> --approved --json

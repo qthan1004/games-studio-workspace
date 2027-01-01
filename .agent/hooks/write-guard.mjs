@@ -1,6 +1,14 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  getAssetAuthorProvenancePath,
+  getQaFileProvenancePath,
+  resolveAssetDirFromPath,
+  resolveWorkspace
+} from '../tools/lib/studio-gates.mjs';
+
+const QC_EVIDENCE_ARTIFACT_RE = /(^|\/)qc_evidence\/[^/]+\.(?:md|qa\.json)$/i;
 
 const ROLE_RULES = {
   qa: { allow: [], denyAll: true },
@@ -11,12 +19,16 @@ const ROLE_RULES = {
   balance: { allow: [/(^|\/)departments\/03_balance_economy\//i, /(^|\/)departments\/registry\.yaml$/i, /(^|\/)data\/balance\//i, /(^|\/)tools\/simulators\//i] },
   level: { allow: [/(^|\/)departments\/04_level_world\//i, /(^|\/)data\/levels\//i] },
   'art-audio': {
+    deny: [/(^|\/)qc_evidence\//i],
     allow: [
       /(^|\/)departments\/05_art_vfx_audio\//i,
       /(^|\/)(assets|assets_source|public\/assets|Content)\//i,
       /(^|\/)Artist-lab\//i,
       /(^|\/)documents\/.+\.md$/i
     ]
+  },
+  'art-qa': {
+    allow: [QC_EVIDENCE_ARTIFACT_RE]
   },
   architect: {
     allow: [
@@ -101,6 +113,13 @@ process.stdin.on('end', () => {
     }
 
     const activeRole = detectActiveRole(payload);
+    if (QC_EVIDENCE_ARTIFACT_RE.test(normPath) && activeRole !== 'art-qa') {
+      return respond({
+        decision: 'deny',
+        reason: `Only ROLE: art-qa may write qc_evidence/*.md or *.qa.json (active role: '${activeRole || 'none'}').`
+      });
+    }
+
     if (activeRole && ROLE_RULES[activeRole]) {
       const rule = ROLE_RULES[activeRole];
       if (rule.denyAll) {
@@ -121,6 +140,38 @@ process.stdin.on('end', () => {
           reason: `Role '${activeRole}' write scope does not cover: ${targetRaw}`
         });
       }
+    }
+
+    // Record author/judge provenance for Author != Judge verification in step-gate.mjs.
+    const conversationId = String(payload?.conversationId || payload?.conversation_id || process.env.STUDIO_CONVERSATION_ID || '').trim();
+    if (activeRole === 'art-qa' && QC_EVIDENCE_ARTIFACT_RE.test(normPath)) {
+      try {
+        const ws = resolveWorkspace();
+        const provPath = getQaFileProvenancePath(ws, absPath);
+        fs.mkdirSync(path.dirname(provPath), { recursive: true });
+        fs.writeFileSync(provPath, JSON.stringify({
+          writerRole: 'art-qa',
+          conversationId,
+          filePath: absPath,
+          ts: new Date().toISOString()
+        }, null, 2) + '\n', 'utf8');
+      } catch { /* ignore provenance I/O errors */ }
+    } else if (activeRole === 'art-audio') {
+      try {
+        const assetDir = resolveAssetDirFromPath(absPath);
+        if (assetDir) {
+          const ws = resolveWorkspace();
+          const provPath = getAssetAuthorProvenancePath(ws, assetDir);
+          fs.mkdirSync(path.dirname(provPath), { recursive: true });
+          fs.writeFileSync(provPath, JSON.stringify({
+            authorRole: 'art-audio',
+            conversationId,
+            assetDir,
+            lastFile: absPath,
+            ts: new Date().toISOString()
+          }, null, 2) + '\n', 'utf8');
+        }
+      } catch { /* ignore provenance I/O errors */ }
     }
 
     return respond({ decision: 'allow' });

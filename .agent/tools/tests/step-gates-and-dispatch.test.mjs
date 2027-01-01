@@ -121,31 +121,48 @@ function makeSolidGlb({
   degenerate = false,
   addTBranch = false
 } = {}) {
-  const positions = [];
-  const uvs = [];
   const contour = diamondSection
     ? [[-1, 0], [0, -1], [1, 0], [0, 1]]
     : [[-1, -1], [1, -1], [1, 1], [-1, 1]];
-  for (const [y, thickness] of [[0, depth], [1, tip]]) {
-    for (const [x, z] of contour) {
-      positions.push(x * 0.01, y, flatZ ? 0 : (z * thickness) / 2000);
-      uvs.push(x > 0 ? 1 : 0, y);
+  const bot = contour.map(([x, z]) => [x * 0.01, 0, flatZ ? 0 : (z * depth) / 2000]);
+  const top = contour.map(([x, z]) => [x * 0.01, 0.03, flatZ ? 0 : (z * tip) / 2000]);
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+
+  const pushQuad = (qPts, cellIdx, altDiag = false) => {
+    const col = cellIdx % 3;
+    const row = Math.floor(cellIdx / 3);
+    const u0 = col / 3 + 0.03;
+    const u1 = (col + 1) / 3 - 0.03;
+    const v0 = row / 2 + 0.03;
+    const v1 = (row + 1) / 2 - 0.03;
+    const quadUvs = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
+    const base = positions.length / 3;
+    for (let i = 0; i < 4; i++) {
+      positions.push(...qPts[i]);
+      uvs.push(quadUvs[i][0], quadUvs[i][1]);
       if (uvType === 'VEC3') uvs.push(0);
     }
-  }
-  if (addTBranch) {
-    positions.push(0.02, 0.5, 0.005);
-    uvs.push(0.5, 0.5);
-    if (uvType === 'VEC3') uvs.push(0);
-  }
-  const indices = [0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6];
+    if (altDiag) indices.push(base, base + 1, base + 3, base + 1, base + 2, base + 3);
+    else indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  };
+
+  pushQuad([bot[0], bot[1], bot[2], bot[3]], 0);
+  pushQuad([top[0], top[3], top[2], top[1]], 1);
   for (let i = 0; i < 4; i++) {
     const next = (i + 1) % 4;
-    indices.push(i, i + 4, next, next, i + 4, next + 4);
+    pushQuad([bot[next], bot[i], top[i], top[next]], 2 + i, diamondSection && (i % 2 === 1));
+  }
+  if (addTBranch) {
+    const base = positions.length / 3;
+    positions.push(0.02, 0.03, 0.005);
+    uvs.push(0.5, 0.5);
+    if (uvType === 'VEC3') uvs.push(0);
+    indices.push(0, 1, base);
   }
   if (dropLastTri) indices.splice(-3, 3);
   if (degenerate) indices.push(0, 0, 1);
-  if (addTBranch) indices.push(0, 1, 8);
 
   const posBuf = Buffer.from(new Float32Array(positions).buffer);
   const uvBuf = withUv ? Buffer.from(new Float32Array(uvs).buffer) : Buffer.alloc(0);
@@ -214,6 +231,175 @@ function makeCurvedRibbonGlb({ overShared = false } = {}) {
     ]
   };
   return packGlb(doc, Buffer.concat([posBuf, idxBuf]));
+}
+
+function makeAlphaPng(width, height, { transparentRows = 8, fill = 90 } = {}) {
+  const chunk = (type, data) => {
+    const buf = Buffer.alloc(12 + data.length);
+    buf.writeUInt32BE(data.length, 0);
+    buf.write(type, 4, 'ascii');
+    data.copy(buf, 8);
+    buf.writeUInt32BE(crc32(buf.subarray(4, buf.length - 4)), buf.length - 4);
+    return buf;
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  const rowBytes = 1 + width * 4;
+  const pixels = Buffer.alloc(height * rowBytes, 0);
+  for (let y = 0; y < height; y++) {
+    pixels[y * rowBytes] = 0;
+    if (y >= transparentRows) {
+      for (let x = 0; x < width; x++) {
+        const p = y * rowBytes + 1 + x * 4;
+        pixels[p] = fill;
+        pixels[p + 1] = fill;
+        pixels[p + 2] = fill;
+        pixels[p + 3] = 255;
+      }
+    }
+  }
+  return Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(pixels)),
+    chunk('IEND', Buffer.alloc(0))
+  ]);
+}
+
+function sha256File(filePath) {
+  return createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
+
+function stampArtQaProvenance(ws, qaConvId, filePath) {
+  const res = runNode(path.join(HOOKS_DIR, 'write-guard.mjs'), [], {
+    env: { STUDIO_WORKSPACE: ws },
+    input: JSON.stringify({
+      cwd: ws,
+      conversationId: qaConvId,
+      lastUserInput: 'ROLE: art-qa\nTASK: visual audit',
+      toolCall: { args: { Path: filePath } }
+    })
+  });
+  assert.equal(res.status, 0);
+  assert.equal(JSON.parse(res.stdout).decision, 'allow');
+}
+
+let qaConvCounter = 0;
+function prepareDualTrackBundle({
+  ws,
+  assetDir,
+  piece,
+  gate,
+  mode = '3d',
+  workflow = 'modular-3d',
+  targetPath,
+  qcStem,
+  verdict = 'PASS',
+  extraSubmission = {}
+}) {
+  const proofDir = path.join(assetDir, 'proof');
+  const qcDir = path.join(assetDir, 'qc_evidence');
+  fs.mkdirSync(proofDir, { recursive: true });
+  fs.mkdirSync(qcDir, { recursive: true });
+
+  const tag = `${piece}_${gate.toLowerCase()}_${++qaConvCounter}`;
+  const qaConvId = `qa-conv-${tag}`;
+  const targetSha = sha256File(targetPath);
+  const relTarget = path.relative(assetDir, targetPath).replace(/\\/g, '/');
+
+  let submission;
+  if (mode === '2d') {
+    const vis = path.join(proofDir, `${tag}_vis.png`);
+    const c1 = path.join(proofDir, `${tag}_c1.png`);
+    const c2 = path.join(proofDir, `${tag}_c2.png`);
+    fs.writeFileSync(vis, makePng(512, 256, { alpha: true, fill: (qaConvCounter * 7 + 11) % 200 }));
+    fs.writeFileSync(c1, makePng(256, 256, { alpha: true, fill: (qaConvCounter * 7 + 21) % 200 }));
+    fs.writeFileSync(c2, makePng(256, 256, { alpha: true, fill: (qaConvCounter * 7 + 31) % 200 }));
+    submission = {
+      gate,
+      workflow,
+      mode: '2d',
+      piece,
+      target_path: relTarget,
+      target_sha256: targetSha,
+      visual_sheets: [path.relative(assetDir, vis).replace(/\\/g, '/')],
+      macro_crops: [c1, c2].map(p => path.relative(assetDir, p).replace(/\\/g, '/')),
+      ...extraSubmission
+    };
+  } else {
+    const vis = path.join(proofDir, `${tag}_vis.jpg`);
+    const wire = path.join(proofDir, `${tag}_wire.jpg`);
+    const matcap = path.join(proofDir, `${tag}_matcap.jpg`);
+    const uvSheet = path.join(proofDir, `${tag}_uv.jpg`);
+    const flatId = path.join(proofDir, `${tag}_flat.png`);
+    const crops = [1, 2, 3].map(i => path.join(proofDir, `${tag}_c${i}.jpg`));
+    fs.writeFileSync(vis, makeJpeg(1280 + qaConvCounter, 960));
+    fs.writeFileSync(wire, makeJpeg(1281 + qaConvCounter, 960));
+    fs.writeFileSync(matcap, makeJpeg(1282 + qaConvCounter, 960));
+    fs.writeFileSync(uvSheet, makeJpeg(1283 + qaConvCounter, 960));
+    fs.writeFileSync(flatId, makeAlphaPng(64, 64, { transparentRows: 16, fill: (qaConvCounter * 11 + 40) % 200 }));
+    crops.forEach((p, idx) => fs.writeFileSync(p, makeJpeg(384 + idx + qaConvCounter, 384)));
+    submission = {
+      gate,
+      workflow,
+      mode: '3d',
+      piece,
+      target_path: relTarget,
+      target_sha256: targetSha,
+      visual_sheets: [path.relative(assetDir, vis).replace(/\\/g, '/')],
+      macro_crops: crops.map(p => path.relative(assetDir, p).replace(/\\/g, '/')),
+      wireframe_sheet: path.relative(assetDir, wire).replace(/\\/g, '/'),
+      matcap_orientation_sheet: path.relative(assetDir, matcap).replace(/\\/g, '/'),
+      flat_id_alpha: path.relative(assetDir, flatId).replace(/\\/g, '/'),
+      ...(gate === 'G2' || gate === 'G3' ? { uv_checker_sheet: path.relative(assetDir, uvSheet).replace(/\\/g, '/') } : {}),
+      ...extraSubmission
+    };
+  }
+
+  const subPath = path.join(proofDir, `${piece}_${gate.toLowerCase()}_submission.json`);
+  fs.writeFileSync(subPath, JSON.stringify(submission, null, 2), 'utf8');
+
+  const stem = qcStem || `${piece}_${gate.toLowerCase()}`;
+  const mdLines = verdict === 'PASS'
+    ? [
+        `# QC ${stem}`,
+        '- Kết luận: ĐÚNG',
+        '- Điểm khớp: Track A 97.0% | Track B 97.0%',
+        '- Vì sao đúng: Khối sạch, đúng tỷ lệ và đạt kiểm toán kép.',
+        '- Bước tiếp: CHỜ DUYỆT để chuyển cổng kế tiếp.',
+        '- Ghi chú: Đã soi ảnh đa góc và crop 1:1.'
+      ]
+    : [
+        `# QC ${stem}`,
+        `- Kết luận: ${verdict === 'FAIL' ? 'SAI' : 'CẦN CHỈNH'}`,
+        '- Điểm khớp: Track A 85.0% | Track B 80.0%',
+        '- Vì sao sai: Phát hiện lệch hình khối cần dựng lại.',
+        '- Trace gốc lỗi: [CAGE_TOPOLOGY] Chưa đạt độ mượt bề mặt.',
+        '- Giải pháp Delta: Chỉnh lại control cage và xuất lại.'
+      ];
+  const pair = writeQcPair(qcDir, stem, { lines: mdLines });
+  const qaJsonPath = path.join(qcDir, `${stem}.qa.json`);
+  const qaPayload = verdict === 'PASS'
+    ? {
+        target_sha256: targetSha,
+        track_a: { rubric_pct: 97, subscores: { silhouette_proportion: 34, macro_detail_apertures: 34, color_shading: 29 } },
+        track_b: { rubric_pct: 97, subscores: { wireframe_edge_loop: 34, specular_surface_continuity: 34, orientation_uv_socket: 29 } },
+        hard_vetoes: []
+      }
+    : {
+        target_sha256: targetSha,
+        track_a: { rubric_pct: 85, subscores: { silhouette_proportion: 30, macro_detail_apertures: 30, color_shading: 25 } },
+        track_b: { rubric_pct: 80, subscores: { wireframe_edge_loop: 28, specular_surface_continuity: 27, orientation_uv_socket: 25 } },
+        fault_traces: [{ layer: 'CAGE_TOPOLOGY', cause: 'Test failure trace', optimization_fix: 'Rebuild cage cleanly' }]
+      };
+  fs.writeFileSync(qaJsonPath, JSON.stringify(qaPayload, null, 2), 'utf8');
+
+  stampArtQaProvenance(ws, qaConvId, pair.mdPath);
+  stampArtQaProvenance(ws, qaConvId, qaJsonPath);
+  return { subPath, qaJsonPath, mdPath: pair.mdPath, imgPath: pair.imgPath, qaConvId };
 }
 
 function writeQcPair(dir, stem, { verdictLine = 'Kết luận: ĐÚNG', ext = '.png', size = 64, lines = null } = {}) {
@@ -374,8 +560,25 @@ test('studio-gates: slug stability, image decoders (PNG/WebP/JPEG), and Vietname
   });
   assert.equal(validateQcPair(tooShort.mdPath).ok, false);
 
+  const twelveLines = writeQcPair(qcDir, 'twelve', {
+    lines: Array.from({ length: 12 }, (_, i) => {
+      if (i === 0) return 'Kết luận: ĐÚNG';
+      if (i === 1) return '- Điểm khớp: Track A 97% | Track B 97%';
+      if (i === 2) return 'Vì sao: Ổn';
+      if (i === 3) return '- Giải trình góc nhìn: Lỗ mở thông suốt trên Flat-ID.';
+      if (i === 4) return '- Trace gốc lỗi: Không phát sinh lỗi.';
+      if (i === 5) return 'Bước tiếp: CHỜ DUYỆT';
+      return `Dòng ${i + 1}`;
+    })
+  });
+  const twelveRes = validateQcPair(twelveLines.mdPath);
+  assert.equal(twelveRes.ok, true, JSON.stringify(twelveRes.errors));
+  assert.equal(twelveRes.hasMatchScoreLine, true);
+  assert.equal(twelveRes.hasOcclusionLine, true);
+  assert.equal(twelveRes.hasFaultTraceLine, true);
+
   const tooLong = writeQcPair(qcDir, 'long', {
-    lines: Array.from({ length: 11 }, (_, i) => i === 0 ? 'Kết luận: ĐÚNG' : i === 1 ? 'Vì sao: Ổn' : i === 2 ? 'Bước tiếp: CHỜ DUYỆT' : `Dòng ${i + 1}`)
+    lines: Array.from({ length: 13 }, (_, i) => i === 0 ? 'Kết luận: ĐÚNG' : i === 1 ? 'Vì sao: Ổn' : i === 2 ? 'Bước tiếp: CHỜ DUYỆT' : `Dòng ${i + 1}`)
   });
   assert.equal(validateQcPair(tooLong.mdPath).ok, false);
 
@@ -416,11 +619,12 @@ test('step-gate: enforces G0 -> G1 (2d/3d/open-sheet/retries) -> G2 -> G3 -> G4 
   // 3. G1 cannot bypass blocked G0.
   const solidPath = path.join(assetDir, 'blade.glb');
   fs.writeFileSync(solidPath, makeSolidGlb({ depth: 10, tip: 2, withUv: true, withMat: true }));
-  const qcOk = writeQcPair(path.join(assetDir, 'qc_evidence'), 'blade_g1', { verdictLine: 'Kết luận: ĐÚNG' });
+  const g1Bundle0 = prepareDualTrackBundle({ ws, assetDir, piece: 'blade', gate: 'G1', targetPath: solidPath, qcStem: 'blade_g1' });
+  const qcOk = { mdPath: g1Bundle0.mdPath, imgPath: g1Bundle0.imgPath };
   res = runNode(stepGate, [
     'check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', assetDir, '--piece', 'blade',
     '--target', solidPath, '--proof', `${path.join(assetDir, 'proof', 'p1.png')},${path.join(assetDir, 'proof', 'p2.png')}`,
-    '--qc-pair', qcOk.mdPath, '--json'
+    '--qc-pair', qcOk.mdPath, '--submission', g1Bundle0.subPath, '--json'
   ], { env });
   assert.equal(res.status, 1);
   assert.match(JSON.parse(res.stdout).errors[0], /G0\.status === 'PASS'/);
@@ -513,14 +717,15 @@ test('step-gate: enforces G0 -> G1 (2d/3d/open-sheet/retries) -> G2 -> G3 -> G4 
 
   const diamondBladePath = path.join(assetDir, 'blade_diamond.glb');
   fs.writeFileSync(diamondBladePath, makeSolidGlb({ depth: 10, tip: 2, withUv: true, withMat: true, diamondSection: true }));
-  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', assetDir, '--target', diamondBladePath, '--graph', earlyGraphPath, '--proof', proofCsv, '--json'], { env });
+  const g1Diamond = prepareDualTrackBundle({ ws, assetDir, piece: 'blade', gate: 'G1', targetPath: diamondBladePath, qcStem: 'blade_g1' });
+  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', assetDir, '--target', diamondBladePath, '--graph', earlyGraphPath, '--proof', proofCsv, '--submission', g1Diamond.subPath, '--json'], { env });
   assert.equal(res.status, 0, JSON.stringify(res.stdout));
 
   // 6. Valid solid with QC verdict SAI writes ITERATING; then free solution switch + replay check -> G1 PASS.
-  const qcFail = writeQcPair(path.join(assetDir, 'qc_evidence'), 'blade_fail', { verdictLine: 'Kết luận: SAI' });
+  const qcFail = prepareDualTrackBundle({ ws, assetDir, piece: 'blade', gate: 'G1', targetPath: solidPath, qcStem: 'blade_fail', verdict: 'FAIL' });
   res = runNode(stepGate, [
     'check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', assetDir, '--target', solidPath,
-    '--proof', proofCsv, '--qc-pair', qcFail.mdPath, '--json'
+    '--proof', proofCsv, '--qc-pair', qcFail.mdPath, '--submission', qcFail.subPath, '--json'
   ], { env });
   assert.equal(res.status, 1);
   out = JSON.parse(res.stdout);
@@ -529,14 +734,16 @@ test('step-gate: enforces G0 -> G1 (2d/3d/open-sheet/retries) -> G2 -> G3 -> G4 
   assert.equal(out.andonRecommended, true);
   fs.rmSync(qcFail.mdPath);
   fs.rmSync(qcFail.imgPath);
+  fs.rmSync(qcFail.qaJsonPath);
 
+  const g1Solid = prepareDualTrackBundle({ ws, assetDir, piece: 'blade', gate: 'G1', targetPath: solidPath, qcStem: 'blade_g1' });
   const replayA = path.join(assetDir, 'replay_a.glb');
   const replayB = path.join(assetDir, 'replay_b.glb');
   fs.writeFileSync(replayA, fs.readFileSync(solidPath));
   fs.writeFileSync(replayB, makeSolidGlb({ depth: 12, tip: 3 }));
   res = runNode(stepGate, [
     'check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', assetDir, '--target', solidPath,
-    '--proof', proofCsv, '--replay-a', replayA, '--replay-b', replayB, '--json'
+    '--proof', proofCsv, '--replay-a', replayA, '--replay-b', replayB, '--submission', g1Solid.subPath, '--json'
   ], { env });
   assert.equal(res.status, 1);
   assert.ok(JSON.parse(res.stdout).errors.some(e => /Replay determinism/i.test(e)));
@@ -544,9 +751,9 @@ test('step-gate: enforces G0 -> G1 (2d/3d/open-sheet/retries) -> G2 -> G3 -> G4 
   fs.writeFileSync(replayB, fs.readFileSync(solidPath));
   res = runNode(stepGate, [
     'check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', assetDir, '--target', solidPath,
-    '--proof', proofCsv, '--replay-a', replayA, '--replay-b', replayB, '--json'
+    '--proof', proofCsv, '--replay-a', replayA, '--replay-b', replayB, '--submission', g1Solid.subPath, '--json'
   ], { env });
-  assert.equal(res.status, 0);
+  assert.equal(res.status, 0, res.stdout);
   assert.equal(JSON.parse(res.stdout).status, 'PASS');
 
   // 7. G2 rejects empty scenes, missing/bad TEXCOORD_0, and unassigned materials; passes with VEC2 UV + assigned material.
@@ -572,8 +779,9 @@ test('step-gate: enforces G0 -> G1 (2d/3d/open-sheet/retries) -> G2 -> G3 -> G4 
     assert.ok(JSON.parse(res.stdout).errors.some(e => errRe.test(e)), `Expected ${errRe} for ${fname}: ${res.stdout}`);
   }
 
-  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G2', '--asset-dir', assetDir, '--target', solidPath, '--proof', proofCsv, '--json'], { env });
-  assert.equal(res.status, 0);
+  const g2Solid = prepareDualTrackBundle({ ws, assetDir, piece: 'blade', gate: 'G2', targetPath: solidPath, qcStem: 'blade_g1' });
+  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G2', '--asset-dir', assetDir, '--target', solidPath, '--proof', proofCsv, '--submission', g2Solid.subPath, '--json'], { env });
+  assert.equal(res.status, 0, res.stdout);
   assert.equal(JSON.parse(res.stdout).status, 'PASS');
 
   // 8. G3 validates assembly_graph + per-part G2 + reopen/nonregress/blind reports.
@@ -630,21 +838,22 @@ test('step-gate: enforces G0 -> G1 (2d/3d/open-sheet/retries) -> G2 -> G3 -> G4 
   fs.writeFileSync(auditReopenBadNm, JSON.stringify({ tris: 420, non_manifold_edges: 2, material_count: 2 }));
   fs.writeFileSync(auditReopenBadMat, JSON.stringify({ tris: 420, non_manifold_edges: 0, material_count: 0 }));
 
+  const g3Solid = prepareDualTrackBundle({ ws, assetDir, piece: 'blade', gate: 'G3', targetPath: solidPath, qcStem: 'blade_g1' });
   res = runNode(stepGate, [
     'check', '--workflow', 'modular-3d', '--gate', 'G3', '--asset-dir', assetDir, '--single-piece-delivery',
-    '--reopen-report', auditReopenBadNm, '--json'
+    '--reopen-report', auditReopenBadNm, '--submission', g3Solid.subPath, '--json'
   ], { env });
   assert.equal(res.status, 1);
   res = runNode(stepGate, [
     'check', '--workflow', 'modular-3d', '--gate', 'G3', '--asset-dir', assetDir, '--single-piece-delivery',
-    '--reopen-report', auditReopenBadMat, '--json'
+    '--reopen-report', auditReopenBadMat, '--submission', g3Solid.subPath, '--json'
   ], { env });
   assert.equal(res.status, 1);
   res = runNode(stepGate, [
     'check', '--workflow', 'modular-3d', '--gate', 'G3', '--asset-dir', assetDir, '--single-piece-delivery',
-    '--reopen-report', auditReopenOk, '--json'
+    '--reopen-report', auditReopenOk, '--submission', g3Solid.subPath, '--json'
   ], { env });
-  assert.equal(res.status, 0);
+  assert.equal(res.status, 0, res.stdout);
 
   // R1-04(b): G2 and G3 both block if G0 is not PASS.
   const rFile = getStepGateReceiptPath(ws, assetDir);
@@ -688,20 +897,23 @@ test('step-gate: enforces G0 -> G1 (2d/3d/open-sheet/retries) -> G2 -> G3 -> G4 
   // Single-piece delivery passes when active piece has G2 === PASS.
   res = runNode(stepGate, [
     'check', '--workflow', 'modular-3d', '--gate', 'G3', '--asset-dir', assetDir, '--single-piece-delivery',
-    '--graph', graphPath, '--reopen-report', reopenPath, '--blind-report', blindPath, '--nonregress-report', nonregPath, '--json'
+    '--graph', graphPath, '--reopen-report', reopenPath, '--blind-report', blindPath, '--nonregress-report', nonregPath, '--submission', g3Solid.subPath, '--json'
   ], { env });
-  assert.equal(res.status, 0);
+  assert.equal(res.status, 0, res.stdout);
 
   // Complete guard G1 & G2 -> full assembly G3 PASS.
-  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', assetDir, '--piece', 'guard', '--target', guardPath, '--proof', proofCsv, '--json'], { env });
-  assert.equal(res.status, 0);
-  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G2', '--asset-dir', assetDir, '--piece', 'guard', '--target', guardPath, '--proof', proofCsv, '--json'], { env });
-  assert.equal(res.status, 0);
+  const g1Guard = prepareDualTrackBundle({ ws, assetDir, piece: 'guard', gate: 'G1', targetPath: guardPath, qcStem: 'blade_g1' });
+  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', assetDir, '--piece', 'guard', '--target', guardPath, '--proof', proofCsv, '--submission', g1Guard.subPath, '--json'], { env });
+  assert.equal(res.status, 0, res.stdout);
+  const g2Guard = prepareDualTrackBundle({ ws, assetDir, piece: 'guard', gate: 'G2', targetPath: guardPath, qcStem: 'blade_g1' });
+  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G2', '--asset-dir', assetDir, '--piece', 'guard', '--target', guardPath, '--proof', proofCsv, '--submission', g2Guard.subPath, '--json'], { env });
+  assert.equal(res.status, 0, res.stdout);
+  const g3Full = prepareDualTrackBundle({ ws, assetDir, piece: 'guard', gate: 'G3', targetPath: guardPath, qcStem: 'blade_g1' });
   res = runNode(stepGate, [
     'check', '--workflow', 'modular-3d', '--gate', 'G3', '--asset-dir', assetDir,
-    '--graph', graphPath, '--reopen-report', reopenPath, '--blind-report', blindPath, '--nonregress-report', nonregPath, '--json'
+    '--graph', graphPath, '--reopen-report', reopenPath, '--blind-report', blindPath, '--nonregress-report', nonregPath, '--submission', g3Full.subPath, '--json'
   ], { env });
-  assert.equal(res.status, 0);
+  assert.equal(res.status, 0, res.stdout);
   assert.equal(JSON.parse(res.stdout).status, 'PASS');
 
   // R1-04(c): piece-level ITERATING blocks G4 prune-qc even when top-level receipt status is PASS.
@@ -720,12 +932,12 @@ test('step-gate: enforces G0 -> G1 (2d/3d/open-sheet/retries) -> G2 -> G3 -> G4 
 
   res = runNode(stepGate, ['prune-qc', '--asset-dir', assetDir, '--approved', '--dry-run', '--json'], { env });
   assert.equal(res.status, 0);
-  assert.equal(JSON.parse(res.stdout).prunedCount, 2);
+  assert.equal(JSON.parse(res.stdout).prunedCount, 3);
   assert.equal(fs.existsSync(qcOk.mdPath), true);
 
   res = runNode(stepGate, ['prune-qc', '--asset-dir', assetDir, '--approved', '--json'], { env });
   assert.equal(res.status, 0);
-  assert.equal(JSON.parse(res.stdout).prunedCount, 2);
+  assert.equal(JSON.parse(res.stdout).prunedCount, 3);
   assert.equal(fs.existsSync(path.join(assetDir, 'qc_evidence')), false);
   const receipt = readStepGateReceipt(ws, assetDir);
   assert.equal(receipt.gates.G4.status, 'PASS');
@@ -748,24 +960,28 @@ test('step-gate: intake-split 2D checks and hair-npr hair_cards open-boundary ru
   const bad2d = path.join(splitDir, 'cloak_bad.png');
   const ok2d = path.join(splitDir, 'cloak_ok.png');
   const p1 = path.join(splitDir, 'p1.png');
-  fs.writeFileSync(bad2d, makePng(34, 34, { alpha: true }));
-  fs.writeFileSync(ok2d, makePng(64, 64, { alpha: true }));
+  fs.writeFileSync(bad2d, makeAlphaPng(34, 34, { transparentRows: 8, fill: 120 }));
+  fs.writeFileSync(ok2d, makeAlphaPng(64, 64, { transparentRows: 16, fill: 120 }));
   fs.writeFileSync(p1, makePng(64, 64, { alpha: false }));
-  writeQcPair(path.join(splitDir, 'qc_evidence'), 'cloak_g1');
+  const splitBundleBad = prepareDualTrackBundle({
+    ws, assetDir: splitDir, piece: 'cloak', gate: 'G1', mode: '2d', workflow: 'intake-split', targetPath: bad2d, qcStem: 'cloak_g1'
+  });
 
-  res = runNode(stepGate, ['check', '--workflow', 'intake-split', '--gate', 'G1', '--asset-dir', splitDir, '--mode', '2d', '--target', bad2d, '--proof', p1, '--json'], { env });
+  res = runNode(stepGate, ['check', '--workflow', 'intake-split', '--gate', 'G1', '--asset-dir', splitDir, '--mode', '2d', '--target', bad2d, '--proof', p1, '--submission', splitBundleBad.subPath, '--json'], { env });
   assert.equal(res.status, 1);
   assert.ok(JSON.parse(res.stdout).errors.some(e => /multiples of 4/.test(e)));
 
-  res = runNode(stepGate, ['check', '--workflow', 'intake-split', '--gate', 'G1', '--asset-dir', splitDir, '--mode', '2d', '--target', ok2d, '--proof', p1, '--json'], { env });
-  assert.equal(res.status, 0);
+  const splitBundleOk = prepareDualTrackBundle({
+    ws, assetDir: splitDir, piece: 'cloak', gate: 'G1', mode: '2d', workflow: 'intake-split', targetPath: ok2d, qcStem: 'cloak_g1'
+  });
+  res = runNode(stepGate, ['check', '--workflow', 'intake-split', '--gate', 'G1', '--asset-dir', splitDir, '--mode', '2d', '--target', ok2d, '--proof', p1, '--submission', splitBundleOk.subPath, '--json'], { env });
+  assert.equal(res.status, 0, res.stdout);
 
   const hairDir = path.join(ws, 'Artist-lab', 'hair_demo');
   fs.mkdirSync(path.join(hairDir, 'parts'), { recursive: true });
   fs.writeFileSync(path.join(hairDir, 'parts', 'bangs.png'), makePng(64, 64, { alpha: true }));
   fs.writeFileSync(path.join(hairDir, 'p1.png'), makePng(64, 64, { alpha: true, fill: 20 }));
   fs.writeFileSync(path.join(hairDir, 'p2.png'), makePng(64, 64, { alpha: true, fill: 40 }));
-  writeQcPair(path.join(hairDir, 'qc_evidence'), 'bangs_g1');
 
   // hair-npr without --hair-method fails.
   res = runNode(stepGate, ['check', '--workflow', 'hair-npr', '--gate', 'G0', '--asset-dir', hairDir, '--piece', 'bangs', '--json'], { env });
@@ -779,13 +995,21 @@ test('step-gate: intake-split 2D checks and hair-npr hair_cards open-boundary ru
   fs.writeFileSync(ribbonOk, makeCurvedRibbonGlb({ overShared: false }));
   fs.writeFileSync(ribbonBad, makeCurvedRibbonGlb({ overShared: true }));
   const proofs = `${path.join(hairDir, 'p1.png')},${path.join(hairDir, 'p2.png')}`;
+  const hairBundleBad = prepareDualTrackBundle({
+    ws, assetDir: hairDir, piece: 'bangs', gate: 'G1', mode: '3d', workflow: 'hair-npr',
+    targetPath: ribbonBad, qcStem: 'bangs_g1', extraSubmission: { hair_method: 'hair_cards', allow_open_boundary: true }
+  });
 
-  res = runNode(stepGate, ['check', '--workflow', 'hair-npr', '--gate', 'G1', '--asset-dir', hairDir, '--target', ribbonBad, '--proof', proofs, '--json'], { env });
+  res = runNode(stepGate, ['check', '--workflow', 'hair-npr', '--gate', 'G1', '--asset-dir', hairDir, '--target', ribbonBad, '--proof', proofs, '--submission', hairBundleBad.subPath, '--json'], { env });
   assert.equal(res.status, 1);
   assert.ok(JSON.parse(res.stdout).errors.some(e => /incidence > 2/.test(e)));
 
-  res = runNode(stepGate, ['check', '--workflow', 'hair-npr', '--gate', 'G1', '--asset-dir', hairDir, '--target', ribbonOk, '--proof', proofs, '--json'], { env });
-  assert.equal(res.status, 0);
+  const hairBundleOk = prepareDualTrackBundle({
+    ws, assetDir: hairDir, piece: 'bangs', gate: 'G1', mode: '3d', workflow: 'hair-npr',
+    targetPath: ribbonOk, qcStem: 'bangs_g1', extraSubmission: { hair_method: 'hair_cards', allow_open_boundary: true }
+  });
+  res = runNode(stepGate, ['check', '--workflow', 'hair-npr', '--gate', 'G1', '--asset-dir', hairDir, '--target', ribbonOk, '--proof', proofs, '--submission', hairBundleOk.subPath, '--json'], { env });
+  assert.equal(res.status, 0, res.stdout);
 });
 
 test('hooks: skill-map-reminder PreInvocation protojson contract, depth-2 projects, clean truncation, and skip rules', t => {
@@ -1083,7 +1307,7 @@ test('hooks: art-step-guard, write-guard extensions, sync-guard ITERATING strike
   assert.equal(res.status, 1);
   const dgOut = JSON.parse(res.stdout);
   assert.ok(dgOut.errors.some(e => /Leaked temporary qc_evidence/.test(e)));
-  assert.ok(dgOut.errors.some(e => /5-10 non-empty lines/.test(e)));
+  assert.ok(dgOut.errors.some(e => /5-12 non-empty lines/.test(e)));
   assert.ok(dgOut.errors.some(e => /BLOCKED_NEEDS_SPLITTING/.test(e)));
 
   // R1-10: dept-gate catches invalid qc_evidence when only the image is in --touched, and rejects ITERATING gates even after G4.
@@ -1092,7 +1316,7 @@ test('hooks: art-step-guard, write-guard extensions, sync-guard ITERATING strike
     '--touched', 'assets_source/weapons/lance/qc_evidence/p.png', '--json'
   ], { env });
   assert.equal(res.status, 1);
-  assert.ok(JSON.parse(res.stdout).errors.some(e => /5-10 non-empty lines/.test(e)));
+  assert.ok(JSON.parse(res.stdout).errors.some(e => /5-12 non-empty lines/.test(e)));
 
   // Fix leak & QC note, but set ITERATING on G1 alongside G4 PASS -> still rejected.
   fs.rmSync(path.join(proj, 'assets', 'qc_evidence'), { recursive: true, force: true });
@@ -1277,12 +1501,15 @@ test('R2 regressions: R2-01..R2-06 guards, step-gate state transitions, QC parse
   // R2-04: G1 failure or new targetSha256 invalidates pieces[p].G2 and blocks G3; stale G2 timestamp blocks G3; sync-guard checks receipt.pieces.
   const reopenPath = path.join(r2SplitDir, 'reopen.json');
   fs.writeFileSync(reopenPath, JSON.stringify({ ok: true, tris: 24, materials_ok: true }));
-  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', r2SplitDir, '--target', solidA, '--proof', proofCsv, '--json'], { env });
-  assert.equal(res.status, 0);
-  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G2', '--asset-dir', r2SplitDir, '--target', solidA, '--proof', proofCsv, '--json'], { env });
-  assert.equal(res.status, 0);
-  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G3', '--asset-dir', r2SplitDir, '--single-piece-delivery', '--reopen-report', reopenPath, '--json'], { env });
-  assert.equal(res.status, 0);
+  let r2Sub = prepareDualTrackBundle({ ws, assetDir: r2SplitDir, piece: 'blade', gate: 'G1', targetPath: solidA, qcStem: 'blade_qc' });
+  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', r2SplitDir, '--target', solidA, '--proof', proofCsv, '--submission', r2Sub.subPath, '--json'], { env });
+  assert.equal(res.status, 0, res.stdout);
+  r2Sub = prepareDualTrackBundle({ ws, assetDir: r2SplitDir, piece: 'blade', gate: 'G2', targetPath: solidA, qcStem: 'blade_qc' });
+  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G2', '--asset-dir', r2SplitDir, '--target', solidA, '--proof', proofCsv, '--submission', r2Sub.subPath, '--json'], { env });
+  assert.equal(res.status, 0, res.stdout);
+  r2Sub = prepareDualTrackBundle({ ws, assetDir: r2SplitDir, piece: 'blade', gate: 'G3', targetPath: solidA, qcStem: 'blade_qc' });
+  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G3', '--asset-dir', r2SplitDir, '--single-piece-delivery', '--reopen-report', reopenPath, '--submission', r2Sub.subPath, '--json'], { env });
+  assert.equal(res.status, 0, res.stdout);
 
   // Failing G1 re-run marks G2 stale and blocks G3.
   const flatGlb = path.join(r2SplitDir, 'flat.glb');
@@ -1297,17 +1524,22 @@ test('R2 regressions: R2-01..R2-06 guards, step-gate state transitions, QC parse
   assert.equal(res.status, 1);
 
   // Passing G1 + G2 on solidA, then passing G1 on different solidB invalidates G2 and blocks G3 until G2 re-runs.
-  assert.equal(runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', r2SplitDir, '--target', solidA, '--proof', proofCsv, '--json'], { env }).status, 0);
-  assert.equal(runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G2', '--asset-dir', r2SplitDir, '--target', solidA, '--proof', proofCsv, '--json'], { env }).status, 0);
-  assert.equal(runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', r2SplitDir, '--target', solidB, '--proof', proofCsv, '--json'], { env }).status, 0);
+  r2Sub = prepareDualTrackBundle({ ws, assetDir: r2SplitDir, piece: 'blade', gate: 'G1', targetPath: solidA, qcStem: 'blade_qc' });
+  assert.equal(runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', r2SplitDir, '--target', solidA, '--proof', proofCsv, '--submission', r2Sub.subPath, '--json'], { env }).status, 0);
+  r2Sub = prepareDualTrackBundle({ ws, assetDir: r2SplitDir, piece: 'blade', gate: 'G2', targetPath: solidA, qcStem: 'blade_qc' });
+  assert.equal(runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G2', '--asset-dir', r2SplitDir, '--target', solidA, '--proof', proofCsv, '--submission', r2Sub.subPath, '--json'], { env }).status, 0);
+  r2Sub = prepareDualTrackBundle({ ws, assetDir: r2SplitDir, piece: 'blade', gate: 'G1', targetPath: solidB, qcStem: 'blade_qc' });
+  assert.equal(runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', r2SplitDir, '--target', solidB, '--proof', proofCsv, '--submission', r2Sub.subPath, '--json'], { env }).status, 0);
   rec = readStepGateReceipt(ws, r2SplitDir);
   assert.equal(rec.pieces.blade.G2.status, 'STALE_G1_RERUN');
   res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G3', '--asset-dir', r2SplitDir, '--single-piece-delivery', '--reopen-report', reopenPath, '--json'], { env });
   assert.equal(res.status, 1);
 
   // Re-run G2 on solidB -> G3 passes; then tamper G2.ts older than G1.ts -> G3 fails.
-  assert.equal(runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G2', '--asset-dir', r2SplitDir, '--target', solidB, '--proof', proofCsv, '--json'], { env }).status, 0);
-  assert.equal(runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G3', '--asset-dir', r2SplitDir, '--single-piece-delivery', '--reopen-report', reopenPath, '--json'], { env }).status, 0);
+  r2Sub = prepareDualTrackBundle({ ws, assetDir: r2SplitDir, piece: 'blade', gate: 'G2', targetPath: solidB, qcStem: 'blade_qc' });
+  assert.equal(runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G2', '--asset-dir', r2SplitDir, '--target', solidB, '--proof', proofCsv, '--submission', r2Sub.subPath, '--json'], { env }).status, 0);
+  r2Sub = prepareDualTrackBundle({ ws, assetDir: r2SplitDir, piece: 'blade', gate: 'G3', targetPath: solidB, qcStem: 'blade_qc' });
+  assert.equal(runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G3', '--asset-dir', r2SplitDir, '--single-piece-delivery', '--reopen-report', reopenPath, '--submission', r2Sub.subPath, '--json'], { env }).status, 0);
   const r2RecPath = getStepGateReceiptPath(ws, r2SplitDir);
   const staleTsRec = JSON.parse(fs.readFileSync(r2RecPath, 'utf8'));
   staleTsRec.pieces.blade.G1.ts = '2027-01-01T12:00:00.000Z';

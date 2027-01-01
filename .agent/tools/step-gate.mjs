@@ -3,9 +3,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { measureArtTarget, verifyArtQaReport } from './art-qa-measure.mjs';
 import { checkAssembly, rasterInfo, readGlb } from './check-modular-assembly.mjs';
 import {
   decodeImageDimensions,
+  getAssetAuthorProvenancePath,
+  getQaFileProvenancePath,
+  getQaSessionProvenancePath,
   getStepGateReceiptPath,
   getStepGateSlug,
   readStepGateReceipt,
@@ -16,11 +20,13 @@ import {
 const WORKFLOWS = new Set(['intake-split', 'modular-3d', 'character-fit', 'hair-npr']);
 const GATES = new Set(['G0', 'G1', 'G2', 'G3']);
 const HAIR_METHODS = new Set(['thick_mesh', 'hair_cards']);
+const FAULT_LAYERS = new Set(['INTAKE_2D', 'CAGE_TOPOLOGY', 'VOLUME_PROPORTION', 'NORMAL_SHADER_LIGHT']);
 const PIECE_RE = /^[a-zA-Z0-9_.-]+$/;
 
 const USAGE = `Usage:
   node step-gate.mjs check --workflow <intake-split|modular-3d|character-fit|hair-npr> --gate <G0|G1|G2|G3> --asset-dir <dir> [options]
   node step-gate.mjs status --asset-dir <dir> [--json]
+  node step-gate.mjs reset-andon --asset-dir <dir> [--piece <piece>] [--gate <G1|G2|G3>] --reason "<text>" [--json]
   node step-gate.mjs prune-qc --asset-dir <dir> --approved [--dry-run] [--json]
 `;
 
@@ -540,6 +546,136 @@ function isValidReopenReport(data) {
   return Number.isInteger(data.non_manifold_edges) && data.non_manifold_edges === 0 && Number(data.material_count) > 0;
 }
 
+function readJsonSafe(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function autoDetectSubmission(assetDir, piece, gate, explicitPath) {
+  if (explicitPath) {
+    const abs = resolveMaybeRelative(assetDir, explicitPath);
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+      return { path: null, error: `Submission file not found: ${explicitPath}` };
+    }
+    return { path: abs, error: null };
+  }
+  const gLower = String(gate || '').toLowerCase();
+  const candidates = [];
+  if (piece) candidates.push(path.join(assetDir, 'proof', `${piece}_${gLower}_submission.json`));
+  candidates.push(path.join(assetDir, 'proof', `${gLower}_submission.json`));
+  for (const cand of candidates) {
+    if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
+      return { path: cand, error: null };
+    }
+  }
+  return {
+    path: null,
+    error: `Missing --submission JSON (auto-detect checked proof/${piece ? `${piece}_` : ''}${gLower}_submission.json and proof/${gLower}_submission.json).`
+  };
+}
+
+function validateDualTrackQaGate({ workspace, assetDir, gate, effectiveTargetSha256, qcResult, submissionPath, allowOpenBoundary = false }) {
+  const errors = [];
+  let qaJsonPath = null;
+  let qaConversationId = '';
+  let qaVerdict = null;
+  let sessionViolation = false;
+
+  if (!qcResult?.mdPath) {
+    return { errors, qaJsonPath, qaConversationId, qaVerdict, sessionViolation };
+  }
+
+  qaJsonPath = `${qcResult.mdPath.slice(0, -3)}.qa.json`;
+  let qaData = null;
+  if (!fs.existsSync(qaJsonPath) || !fs.statSync(qaJsonPath).isFile()) {
+    errors.push(`Missing sibling QA report JSON: ${qaJsonPath}`);
+  } else {
+    try {
+      qaData = JSON.parse(fs.readFileSync(qaJsonPath, 'utf8'));
+    } catch (err) {
+      errors.push(`Invalid QA report JSON (${path.basename(qaJsonPath)}): ${err.message}`);
+    }
+  }
+
+  const fileProvQa = readJsonSafe(getQaFileProvenancePath(workspace, qaJsonPath));
+  const fileProvMd = readJsonSafe(getQaFileProvenancePath(workspace, qcResult.mdPath));
+  if (fileProvQa?.writerRole !== 'art-qa' || fileProvMd?.writerRole !== 'art-qa') {
+    errors.push(`PROVENANCE_VIOLATION: both ${path.basename(qaJsonPath)} and ${path.basename(qcResult.mdPath)} must carry write-guard provenance with writerRole === 'art-qa'.`);
+  } else {
+    const qaConv = String(fileProvQa.conversationId || '').trim();
+    const mdConv = String(fileProvMd.conversationId || '').trim();
+    if (!qaConv || qaConv !== mdConv) {
+      errors.push(`PROVENANCE_VIOLATION: missing or mismatched qaConversationId between ${path.basename(qaJsonPath)} and ${path.basename(qcResult.mdPath)}.`);
+    } else {
+      qaConversationId = qaConv;
+      const authorProv = readJsonSafe(getAssetAuthorProvenancePath(workspace, assetDir));
+      if (authorProv?.conversationId && String(authorProv.conversationId).trim() === qaConversationId) {
+        errors.push(`SELF_JUDGING_DETECTED: art-qa conversationId '${qaConversationId}' matches asset author conversationId.`);
+      }
+      const sessionProv = readJsonSafe(getQaSessionProvenancePath(workspace, qaConversationId));
+      if (sessionProv?.targetSha256 && effectiveTargetSha256 && sessionProv.targetSha256 !== effectiveTargetSha256) {
+        sessionViolation = true;
+        errors.push(`FRESH_SESSION_VIOLATION: qaConversationId '${qaConversationId}' already judged target '${sessionProv.targetSha256}', cannot judge '${effectiveTargetSha256}'.`);
+      }
+    }
+  }
+
+  if (qcResult.verdict && qcResult.verdict !== 'PASS') {
+    if (!qcResult.hasFaultTraceLine) {
+      errors.push("Non-PASS QC markdown requires '- Trace gốc lỗi:' line.");
+    }
+    const traces = qaData?.fault_traces;
+    if (!Array.isArray(traces) || traces.length === 0) {
+      errors.push('Non-PASS .qa.json requires non-empty fault_traces[] array.');
+    } else {
+      for (let i = 0; i < traces.length; i++) {
+        const item = traces[i];
+        const layer = String(item?.layer || '').trim().toUpperCase();
+        const defect = String(item?.defect || item?.cause || item?.root_cause || item?.symptom || '').trim();
+        const fix = String(item?.optimization_fix || '').trim();
+        if (!FAULT_LAYERS.has(layer)) {
+          errors.push(`fault_traces[${i}].layer '${item?.layer || ''}' must be one of INTAKE_2D|CAGE_TOPOLOGY|VOLUME_PROPORTION|NORMAL_SHADER_LIGHT.`);
+        }
+        if (!defect) errors.push(`fault_traces[${i}] requires non-empty defect/cause/root_cause/symptom.`);
+        if (!fix) errors.push(`fault_traces[${i}] requires non-empty optimization_fix.`);
+      }
+    }
+  } else if (qcResult.verdict === 'PASS' && submissionPath && qaData) {
+    const measured = measureArtTarget(assetDir, submissionPath, { allowOpenBoundary });
+    qaVerdict = verifyArtQaReport(assetDir, submissionPath, qaJsonPath, measured);
+    if (effectiveTargetSha256 && qaVerdict.target_sha256 && qaVerdict.target_sha256 !== effectiveTargetSha256) {
+      errors.push(`TARGET_SHA256_MISMATCH: submission target '${qaVerdict.target_sha256}' differs from gate target '${effectiveTargetSha256}'.`);
+    }
+    const hasOccludedRoi = (measured.submission?.aperture_rois || []).some(r => (r.expected ?? r.kind) === 'occluded_inner_wall');
+    if (hasOccludedRoi && !qcResult.hasOcclusionLine) {
+      errors.push("QC markdown requires '- Giải trình góc nhìn:' when submission declares occluded_inner_wall ROI.");
+    }
+    if (!qaVerdict.ok) {
+      errors.push(...qaVerdict.errors);
+    }
+  }
+
+  return { errors, qaJsonPath, qaConversationId, qaVerdict, sessionViolation };
+}
+
+function recordQaSessionProvenance(workspace, qaConversationId, targetSha256, gate, assetDir, stamp) {
+  if (!qaConversationId || !targetSha256) return;
+  const sessionPath = getQaSessionProvenancePath(workspace, qaConversationId);
+  if (fs.existsSync(sessionPath)) return;
+  fs.mkdirSync(path.dirname(sessionPath), { recursive: true });
+  fs.writeFileSync(sessionPath, JSON.stringify({
+    qaConversationId,
+    targetSha256,
+    gate,
+    assetDir,
+    ts: stamp
+  }, null, 2) + '\n', 'utf8');
+}
+
 function readJsonReport(assetDir, rawPath, label) {
   const abs = resolveMaybeRelative(assetDir, rawPath);
   if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
@@ -593,6 +729,8 @@ const { values, positionals } = parseArgs({
     'allow-open-boundary': { type: 'boolean', default: false },
     proof: { type: 'string' },
     'qc-pair': { type: 'string' },
+    submission: { type: 'string' },
+    reason: { type: 'string' },
     'replay-a': { type: 'string' },
     'replay-b': { type: 'string' },
     'reopen-report': { type: 'string' },
@@ -619,8 +757,8 @@ const assetDirRaw = values['asset-dir'] || values.asset || '';
 const asJson = Boolean(values.json);
 const workspace = resolveWorkspace();
 
-if (!['check', 'status', 'prune-qc'].includes(command)) {
-  outputAndExit({ ok: false, command, status: 'ERROR', errors: [`Unknown subcommand '${command}'. Expected check, status, or prune-qc.`] }, 2, asJson);
+if (!['check', 'status', 'prune-qc', 'reset-andon'].includes(command)) {
+  outputAndExit({ ok: false, command, status: 'ERROR', errors: [`Unknown subcommand '${command}'. Expected check, status, reset-andon, or prune-qc.`] }, 2, asJson);
 }
 
 if (!assetDirRaw) {
@@ -637,6 +775,53 @@ if (command === 'status') {
     outputAndExit({ ok: true, command: 'status', exists: false, slug, assetDir, receiptPath }, 0, asJson);
   }
   outputAndExit({ ok: true, command: 'status', exists: true, receiptPath, ...receipt }, 0, asJson);
+}
+
+if (command === 'reset-andon') {
+  const reason = String(values.reason || '').trim();
+  if (!reason) {
+    outputAndExit({ ok: false, command: 'reset-andon', status: 'ERROR', errors: ['reset-andon requires non-empty --reason "<text>".'] }, 2, asJson);
+  }
+  const existing = readStepGateReceipt(workspace, assetDir);
+  if (!existing) {
+    outputAndExit({ ok: false, command: 'reset-andon', status: 'BLOCKED', errors: ['No step-gate receipt found for this asset directory.'] }, 1, asJson);
+  }
+  const targetGate = values.gate
+    ? String(values.gate).toUpperCase()
+    : (['G3', 'G2', 'G1'].find(g => existing.gates?.[g]?.status === 'ITERATING' || Number(existing.gates?.[g]?.attempts) > 0) || 'G1');
+  if (!['G1', 'G2', 'G3'].includes(targetGate)) {
+    outputAndExit({ ok: false, command: 'reset-andon', status: 'ERROR', errors: [`Invalid --gate '${values.gate}'. Expected G1, G2, or G3.`] }, 2, asJson);
+  }
+  const targetPiece = String(values.piece || existing.gates?.[targetGate]?.piece || existing.activePiece || '').trim();
+  const prevAttempts = Number(
+    (targetPiece && existing.pieces?.[targetPiece]?.[targetGate]?.attempts) ??
+    existing.gates?.[targetGate]?.attempts ??
+    0
+  );
+  const stamp = new Date().toISOString();
+  existing.andonHistory = Array.isArray(existing.andonHistory) ? existing.andonHistory : [];
+  existing.andonHistory.push({ gate: targetGate, piece: targetPiece || null, prevAttempts, reason, ts: stamp });
+  if (existing.gates?.[targetGate]) {
+    existing.gates[targetGate].attempts = 0;
+    existing.gates[targetGate].andonRecommended = false;
+  }
+  if (targetPiece && existing.pieces?.[targetPiece]?.[targetGate]) {
+    existing.pieces[targetPiece][targetGate].attempts = 0;
+    existing.pieces[targetPiece][targetGate].andonRecommended = false;
+  }
+  existing.updatedAt = stamp;
+  writeReceipt(receiptPath, existing);
+  outputAndExit({
+    ok: true,
+    command: 'reset-andon',
+    gate: targetGate,
+    piece: targetPiece || null,
+    status: 'RESET',
+    prevAttempts,
+    reason,
+    andonHistory: existing.andonHistory,
+    receiptPath
+  }, 0, asJson);
 }
 
 if (command === 'prune-qc') {
@@ -1021,6 +1206,23 @@ if (gate === 'G1') {
     else if (qcResult.verdict !== 'PASS') errors.push(`QC verdict is ${qcResult.verdict} (requires PASS / ĐÚNG to advance).`);
   }
 
+  const subAuto = autoDetectSubmission(assetDir, piece, 'G1', values.submission);
+  if (subAuto.error) errors.push(subAuto.error);
+  const g1OpenSheet = (workflow === 'hair-npr' && String(receipt.gates?.G0?.hairMethod || '') === 'hair_cards') || Boolean(values['allow-open-boundary']);
+  const dualQa = validateDualTrackQaGate({
+    workspace,
+    assetDir,
+    gate: 'G1',
+    effectiveTargetSha256: targetSha256,
+    qcResult,
+    submissionPath: subAuto.path,
+    allowOpenBoundary: g1OpenSheet
+  });
+  errors.push(...dualQa.errors);
+  if (dualQa.qaConversationId && !dualQa.sessionViolation) {
+    recordQaSessionProvenance(workspace, dualQa.qaConversationId, targetSha256, 'G1', assetDir, ts);
+  }
+
   const prevG1 = receipt.pieces[piece]?.G1;
   const prevG1Sha = prevG1?.targetSha256 || null;
   receipt.pieces[piece] = receipt.pieces[piece] || {};
@@ -1048,6 +1250,7 @@ if (gate === 'G1') {
       targetSha256,
       targetMetrics,
       qc: qcResult,
+      qaVerdict: dualQa.qaVerdict,
       receiptPath,
       errors
     }, 1, asJson);
@@ -1056,8 +1259,14 @@ if (gate === 'G1') {
   if (prevG1Sha && prevG1Sha !== targetSha256) {
     invalidatePieceDownstream(receipt, piece, ts);
   }
-  receipt.pieces[piece].G1 = { status: 'PASS', targetSha256, mode, attempts, andonRecommended: false, ts };
-  receipt.gates.G1 = { status: 'PASS', piece, targetSha256, attempts, ts };
+  const qaStamp = {
+    verifiedMatchPct: dualQa.qaVerdict?.verified_match_pct ?? null,
+    verifiedTrackAPct: dualQa.qaVerdict?.verified_track_a_pct ?? null,
+    verifiedTrackBPct: dualQa.qaVerdict?.verified_track_b_pct ?? null,
+    qaConversationId: dualQa.qaConversationId
+  };
+  receipt.pieces[piece].G1 = { status: 'PASS', targetSha256, mode, attempts, andonRecommended: false, ...qaStamp, ts };
+  receipt.gates.G1 = { status: 'PASS', piece, targetSha256, attempts, ...qaStamp, ts };
   receipt.status = hasAnyPieceIterating(receipt) ? 'ITERATING' : 'PASS';
   writeReceipt(receiptPath, receipt);
   outputAndExit({
@@ -1071,6 +1280,8 @@ if (gate === 'G1') {
     targetSha256,
     targetMetrics,
     qc: qcResult,
+    qaVerdict: dualQa.qaVerdict,
+    ...qaStamp,
     receiptPath
   }, 0, asJson);
 }
@@ -1133,6 +1344,23 @@ if (gate === 'G2') {
     else if (qcResult.verdict !== 'PASS') errors.push(`QC verdict is ${qcResult.verdict} (requires PASS / ĐÚNG to advance).`);
   }
 
+  const subAuto = autoDetectSubmission(assetDir, piece, 'G2', values.submission);
+  if (subAuto.error) errors.push(subAuto.error);
+  const g2OpenSheet = (workflow === 'hair-npr' && String(receipt.gates?.G0?.hairMethod || '') === 'hair_cards') || Boolean(values['allow-open-boundary']);
+  const dualQa = validateDualTrackQaGate({
+    workspace,
+    assetDir,
+    gate: 'G2',
+    effectiveTargetSha256: targetSha256,
+    qcResult,
+    submissionPath: subAuto.path,
+    allowOpenBoundary: g2OpenSheet
+  });
+  errors.push(...dualQa.errors);
+  if (dualQa.qaConversationId && !dualQa.sessionViolation) {
+    recordQaSessionProvenance(workspace, dualQa.qaConversationId, targetSha256, 'G2', assetDir, ts);
+  }
+
   const attempts = (Number(receipt.pieces[piece]?.G2?.attempts) || 0) + 1;
   const andonRecommended = attempts >= 3;
   receipt.workflow = workflow;
@@ -1156,13 +1384,20 @@ if (gate === 'G2') {
       targetSha256,
       surfaceMetrics,
       qc: qcResult,
+      qaVerdict: dualQa.qaVerdict,
       receiptPath,
       errors
     }, 1, asJson);
   }
 
-  receipt.pieces[piece].G2 = { status: 'PASS', targetSha256, attempts, andonRecommended: false, ts };
-  receipt.gates.G2 = { status: 'PASS', piece, targetSha256, attempts, ts };
+  const qaStamp = {
+    verifiedMatchPct: dualQa.qaVerdict?.verified_match_pct ?? null,
+    verifiedTrackAPct: dualQa.qaVerdict?.verified_track_a_pct ?? null,
+    verifiedTrackBPct: dualQa.qaVerdict?.verified_track_b_pct ?? null,
+    qaConversationId: dualQa.qaConversationId
+  };
+  receipt.pieces[piece].G2 = { status: 'PASS', targetSha256, attempts, andonRecommended: false, ...qaStamp, ts };
+  receipt.gates.G2 = { status: 'PASS', piece, targetSha256, attempts, ...qaStamp, ts };
   receipt.status = hasAnyPieceIterating(receipt) ? 'ITERATING' : 'PASS';
   writeReceipt(receiptPath, receipt);
   outputAndExit({
@@ -1176,6 +1411,8 @@ if (gate === 'G2') {
     targetSha256,
     surfaceMetrics,
     qc: qcResult,
+    qaVerdict: dualQa.qaVerdict,
+    ...qaStamp,
     receiptPath
   }, 0, asJson);
 }
@@ -1271,6 +1508,29 @@ if (gate === 'G3') {
     else if (qcResult.verdict !== 'PASS') errors.push(`QC verdict is ${qcResult.verdict} (requires PASS / ĐÚNG to complete G3).`);
   }
 
+  const subAuto = autoDetectSubmission(assetDir, activePiece, 'G3', values.submission);
+  if (subAuto.error) errors.push(subAuto.error);
+  const subDoc = subAuto.path ? readJsonSafe(subAuto.path) : null;
+  const g3TargetRaw = values.runtime || values.target || subDoc?.target_path || '';
+  const g3TargetPath = g3TargetRaw ? resolveMaybeRelative(assetDir, g3TargetRaw) : '';
+  const g3TargetSha256 = (g3TargetPath && fs.existsSync(g3TargetPath) && fs.statSync(g3TargetPath).isFile())
+    ? sha256Bytes(fs.readFileSync(g3TargetPath))
+    : '';
+  const g3OpenSheet = (workflow === 'hair-npr' && String(receipt.gates?.G0?.hairMethod || '') === 'hair_cards') || Boolean(values['allow-open-boundary']);
+  const dualQa = validateDualTrackQaGate({
+    workspace,
+    assetDir,
+    gate: 'G3',
+    effectiveTargetSha256: g3TargetSha256,
+    qcResult,
+    submissionPath: subAuto.path,
+    allowOpenBoundary: g3OpenSheet
+  });
+  errors.push(...dualQa.errors);
+  if (dualQa.qaConversationId && g3TargetSha256 && !dualQa.sessionViolation) {
+    recordQaSessionProvenance(workspace, dualQa.qaConversationId, g3TargetSha256, 'G3', assetDir, ts);
+  }
+
   const attempts = (Number(receipt.gates?.G3?.attempts) || 0) + 1;
   const andonRecommended = attempts >= 3;
   receipt.workflow = workflow;
@@ -1290,12 +1550,20 @@ if (gate === 'G3') {
       andonRecommended,
       assemblyResult,
       qc: qcResult,
+      qaVerdict: dualQa.qaVerdict,
       receiptPath,
       errors
     }, 1, asJson);
   }
 
-  receipt.gates.G3 = { status: 'PASS', attempts, andonRecommended: false, ts };
+  const qaStamp = {
+    verifiedMatchPct: dualQa.qaVerdict?.verified_match_pct ?? null,
+    verifiedTrackAPct: dualQa.qaVerdict?.verified_track_a_pct ?? null,
+    verifiedTrackBPct: dualQa.qaVerdict?.verified_track_b_pct ?? null,
+    qaConversationId: dualQa.qaConversationId,
+    ...(g3TargetSha256 ? { targetSha256: g3TargetSha256 } : {})
+  };
+  receipt.gates.G3 = { status: 'PASS', attempts, andonRecommended: false, ...qaStamp, ts };
   receipt.status = hasAnyPieceIterating(receipt) ? 'ITERATING' : 'PASS';
   writeReceipt(receiptPath, receipt);
   outputAndExit({
@@ -1307,6 +1575,8 @@ if (gate === 'G3') {
     andonRecommended: false,
     assemblyResult,
     qc: qcResult,
+    qaVerdict: dualQa.qaVerdict,
+    ...qaStamp,
     receiptPath
   }, 0, asJson);
 }

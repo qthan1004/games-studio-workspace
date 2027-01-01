@@ -10,7 +10,7 @@ import {
 
 const WORKER_ROLES = new Set([
   'narrative', 'designer', 'balance', 'level',
-  'art-audio', 'architect', 'engineer', 'research', 'qa'
+  'art-audio', 'art-qa', 'architect', 'engineer', 'research', 'qa'
 ]);
 
 function respond(obj) {
@@ -26,8 +26,65 @@ function isWorkerSubagent(payload) {
   return Boolean(m && WORKER_ROLES.has(m[1].toLowerCase()));
 }
 
+function extractAssistantText(obj) {
+  if (!obj || typeof obj !== 'object') return '';
+  if (obj.type === 'PLANNER_RESPONSE' || obj.source === 'MODEL') {
+    if (typeof obj.content === 'string' && obj.content.trim()) return obj.content;
+    if (typeof obj.text === 'string' && obj.text.trim()) return obj.text;
+  }
+  const role = String(obj.role || obj.type || obj.message?.role || '').toLowerCase();
+  if (role === 'assistant') {
+    const content = obj.content ?? obj.message?.content ?? obj.text;
+    if (typeof content === 'string' && content.trim()) return content;
+    if (Array.isArray(content)) {
+      const joined = content
+        .map(part => (typeof part === 'string' ? part : (part?.type === 'text' ? part.text : '')))
+        .filter(Boolean)
+        .join('\n');
+      if (joined.trim()) return joined;
+    }
+  }
+  return '';
+}
+
+// Tail-read the last 64 KB of a JSONL transcript to find the final assistant message.
+function readLastAssistantFromTranscript(transcriptPath) {
+  if (!transcriptPath || typeof transcriptPath !== 'string') return '';
+  try {
+    if (!fs.existsSync(transcriptPath)) return '';
+    const stat = fs.statSync(transcriptPath);
+    if (!stat.isFile() || stat.size === 0) return '';
+    const maxBytes = 65536;
+    const start = Math.max(0, stat.size - maxBytes);
+    const len = stat.size - start;
+    const buf = Buffer.alloc(len);
+    const fd = fs.openSync(transcriptPath, 'r');
+    try {
+      fs.readSync(fd, buf, 0, len, start);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const lines = buf.toString('utf8').split(/\r?\n/);
+    if (start > 0 && lines.length > 1) lines.shift();
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      try {
+        const text = extractAssistantText(JSON.parse(line));
+        if (text) return text;
+      } catch { /* skip partial or non-JSON line */ }
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
 function isAskingDirectorOrAndon(payload) {
-  const text = String(payload?.lastResponse || payload?.last_assistant_message || payload?.assistant_message || '');
+  let text = String(payload?.lastResponse || payload?.last_assistant_message || payload?.assistant_message || '');
+  if (!text.trim()) {
+    text = readLastAssistantFromTranscript(payload?.transcriptPath || payload?.transcript_path || '');
+  }
   if (!text.trim()) return false;
   if (/\[ASK_DIRECTOR\]|🚨\s*ANDON/i.test(text)) return true;
   const cleaned = text.replace(/[\s`*_\]\)"']+$/g, '');
@@ -185,7 +242,7 @@ process.stdin.on('end', () => {
       if (strikes < 3) {
         return respond({
           decision: 'continue',
-          reason: `Step Gate Guard: asset '${iterating.receipt.assetDir}' has an ITERATING step-gate receipt (strike ${strikes}/2). Resolve step-gate.mjs with a passing 5-10 line qc_evidence pair or end with '?' / 🚨 Andon to ask the Director.`
+          reason: `Step Gate Guard: asset '${iterating.receipt.assetDir}' has an ITERATING step-gate receipt (strike ${strikes}/2). Resolve step-gate.mjs with a passing 5-12 line qc_evidence pair or end with '?' / 🚨 Andon to ask the Director.`
         });
       }
     }

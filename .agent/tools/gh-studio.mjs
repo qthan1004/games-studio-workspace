@@ -33,7 +33,8 @@ const DEPT_LABELS = [
   ['Art-Audio', 'd65d92', '05 Art, VFX & Audio'],
   ['Architect', '4c78a8', '06 Architecture & Tech'],
   ['Engineer', '3898b8', 'Gameplay Engineering & Tests'],
-  ['QA', '8264b5', '07 Independent QA & Critique']
+  ['QA', '8264b5', '07 Independent QA & Critique'],
+  ['Art-QA', 'b84b9e', '08 Independent Artist & 3D Visual QA']
 ];
 
 const workspaceRoot = path.resolve(import.meta.dirname, '..', '..');

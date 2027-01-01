@@ -1,4 +1,7 @@
 ---
+name: context-scout
+version: "1.0.0"
+released: "2026-12-21"
 description: Standardized Local Context Scout workflow (CP 1-10 + FTS5/exact_symbols + Ollama) for surgical codebase and GDD retrieval.
 ---
 
