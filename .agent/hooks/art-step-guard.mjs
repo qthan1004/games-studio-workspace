@@ -27,6 +27,7 @@ const QC_EVIDENCE_ARTIFACT_RE = /(^|\/)qc_evidence\/[^/]+\.(?:md|qa\.json)$/i;
 const QC_EVIDENCE_DIR_RE = /(?:^|\/)qc_evidence(?:\/|$)/i;
 const QC_EVIDENCE_SHELL_RE = /(?:^|[\\/\s"'`(=])qc_evidence(?:[\\/\s"'`)]|$)/i;
 const ART_AUDIO_RESTRICTED_SHELL_RE = /(?:^|[\\/\s"'`(=])(?:step-gate\.mjs|plan-council\.mjs|art-qa-measure\.mjs\b.*--out-stem|\.agent-runs[\\/](?:art-qa-provenance|step-gates|plan-council)|qc_evidence)(?:[\\/\s"'`)=,]|$)/i;
+const NON_PRODUCER_GATE_BYPASS_RE = /(?:^|[\\/\s"'`(=])(?:(?:step-gate\.mjs\b.*(?:unlock-research|reset-andon|prune-qc|\bcheck\b))|(?:plan-council\.mjs\b.*(?:approve|record-session))|(?:\.agent-runs[\\/](?:art-qa-provenance|step-gates|plan-council)))(?:[\\/\s"'`)=,]|$)/i;
 const KNOWN_ROLES = new Set([
   'producer', 'research', 'narrative', 'designer', 'balance',
   'level', 'art-audio', 'art-qa', 'architect', 'engineer', 'qa'
@@ -129,8 +130,9 @@ function isSafePlanStageToolCommand(cmd) {
 function evaluateGateToolForRole(parsed, activeRole) {
   const { scriptName, args } = parsed;
   const sub = String(args[0] || '').toLowerCase();
+  const isNonProducerRole = Boolean(activeRole && activeRole !== 'producer');
   if (scriptName === 'plan-council.mjs') {
-    if (activeRole === 'art-audio' || activeRole === 'art-qa') {
+    if (isNonProducerRole) {
       if (sub === 'status') return null;
       return `Art Step Guard: ROLE: ${activeRole} cannot execute plan-council.mjs ${sub || '(unknown)'} (only status is allowed).`;
     }
@@ -150,9 +152,9 @@ function evaluateGateToolForRole(parsed, activeRole) {
       }
       return `Art Step Guard: ROLE: art-audio cannot execute step-gate.mjs ${sub || '(unknown)'}.`;
     }
-    if (activeRole === 'art-qa') {
+    if (isNonProducerRole) {
       if (sub === 'status') return null;
-      return `Art Step Guard: ROLE: art-qa cannot execute step-gate.mjs ${sub || '(unknown)'}; Producer runs step-gate.mjs.`;
+      return `Art Step Guard: ROLE: ${activeRole} cannot execute step-gate.mjs ${sub || '(unknown)'}; Producer runs step-gate.mjs.`;
     }
     return null;
   }
@@ -430,6 +432,12 @@ process.stdin.on('end', () => {
           return respond({
             decision: 'deny',
             reason: 'Art Step Guard: ROLE: art-audio cannot invoke restricted gate, provenance, or qc_evidence shell commands.'
+          });
+        }
+        if (activeRole && activeRole !== 'producer' && NON_PRODUCER_GATE_BYPASS_RE.test(seg)) {
+          return respond({
+            decision: 'deny',
+            reason: `Art Step Guard: ROLE: ${activeRole} cannot invoke Producer-only gate or plan-council shell commands.`
           });
         }
         if (QC_EVIDENCE_SHELL_RE.test(seg)) {

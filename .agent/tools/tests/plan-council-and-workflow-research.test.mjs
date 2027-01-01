@@ -792,3 +792,266 @@ test('art-qa-measure: SOURCE_CROP_ASPECT_DRIFT, COOKIE_CUTOUT_PART_DETECTED, and
   assert.equal(mBoth.trackA.scorePct, 100);
   assert.equal(mBoth.trackA.pairedViews[0].iou, 1);
 });
+
+test('R1 adversarial regressions: R1-01..R1-06 bypasses, RESEARCH_UNLOCKED blocks, non-producer roles, and transcript fallbacks', t => {
+  const ws = makeTempDir('gs-r1-council-');
+  const brainRoot = makeTempDir('gs-r1-brain-');
+  t.after(() => {
+    fs.rmSync(ws, { recursive: true, force: true });
+    fs.rmSync(brainRoot, { recursive: true, force: true });
+  });
+  const env = { STUDIO_WORKSPACE: ws, STUDIO_TRANSCRIPT_ROOT: brainRoot, STUDIO_ROLE: '', STUDIO_DISPATCH_STAGE: '' };
+  const dispatchGuard = path.join(HOOKS_DIR, 'subagent-dispatch-guard.mjs');
+  const artGuard = path.join(HOOKS_DIR, 'art-step-guard.mjs');
+  const syncGuard = path.join(HOOKS_DIR, 'sync-guard.mjs');
+  const planCouncil = path.join(TOOLS_DIR, 'plan-council.mjs');
+  const stepGate = path.join(TOOLS_DIR, 'step-gate.mjs');
+  const deptGate = path.join(TOOLS_DIR, 'dept-gate.mjs');
+
+  const artSkill = path.join(ws, '.agent', 'skills', 'roles', 'art-audio', 'SKILL.md');
+  const guideV1 = path.join(ws, 'references', 'eye-v1.md');
+  const guideV2 = path.join(ws, 'references', 'eye-v2.md');
+  fs.mkdirSync(path.dirname(artSkill), { recursive: true });
+  fs.mkdirSync(path.dirname(guideV1), { recursive: true });
+  fs.writeFileSync(artSkill, '# Art\n', 'utf8');
+  fs.writeFileSync(guideV1, '# Guide v1\n', 'utf8');
+  fs.writeFileSync(guideV2, '# Guide v2 updated after research\n', 'utf8');
+  const shaV1 = sha256(fs.readFileSync(guideV1));
+  const shaV2 = sha256(fs.readFileSync(guideV2));
+
+  const assetDir = path.join(ws, 'assets_source', 'characters', 'r1_eye');
+  fs.mkdirSync(path.join(assetDir, '2d', 'parts'), { recursive: true });
+  fs.mkdirSync(path.join(assetDir, 'proof'), { recursive: true });
+  fs.mkdirSync(path.join(assetDir, 'qc_evidence'), { recursive: true });
+  fs.writeFileSync(path.join(assetDir, '2d', 'parts', 'eye.png'), makeMaskPng(64, 64, (x, y) => x >= 8 && x < 56 && y >= 8 && y < 56));
+  const stepPath = getStepGateReceiptPath(ws, assetDir);
+  fs.mkdirSync(path.dirname(stepPath), { recursive: true });
+
+  const invokeDispatch = (prompt, extraPayload = {}, extraEnv = {}) => JSON.parse(runNode(dispatchGuard, [], {
+    env: { ...env, ...extraEnv },
+    input: JSON.stringify({ cwd: ws, toolCall: { name: 'invoke_subagent', args: { TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: prompt } }, ...extraPayload })
+  }).stdout);
+
+  // R1-01 & R1-02: outside plan-council dir, missing guideSha256, Producer collision, missing/stale prevPartSha256, piece/asset mismatch, post-unlock-research stale guide.
+  const outsideReceipt = path.join(ws, 'forged_receipt.json');
+  fs.writeFileSync(outsideReceipt, JSON.stringify({
+    status: 'APPROVED', assetDir, piece: 'eye', gate: 'G1', guideSha256: shaV1,
+    planSession: 'p-1', councilReviews: [{ conversationId: 'c-1', seat: 'art-audio', verdict: 'APPROVE' }, { conversationId: 'c-2', seat: 'art-qa', verdict: 'APPROVE' }]
+  }), 'utf8');
+  fs.writeFileSync(stepPath, JSON.stringify({
+    status: 'PASS', activePiece: 'eye',
+    gates: { G0: { status: 'PASS' } },
+    pieces: { mask: { G1: { status: 'PASS', targetSha256: 'a'.repeat(64), ts: '2027-01-01T10:00:00.000Z' } } }
+  }), 'utf8');
+
+  const mkExec = extra => [
+    'ROLE: art-audio',
+    'SKILLS TO READ: .agent/skills/roles/art-audio/SKILL.md',
+    'C: 4 | I: 4 | F: 3 | V: 4 | POINT: 4',
+    'DISPATCH_STAGE: EXECUTE',
+    `ASSET_DIR: ${assetDir}`,
+    extra
+  ].join('\n');
+
+  // Outside-directory PLAN_RECEIPT rejected.
+  assert.equal(invokeDispatch(mkExec(`PIECE: eye\nSTEP_GATE: G1\nGUIDE_REF: references/eye-v1.md\nPLAN_RECEIPT: ${outsideReceipt}`)).decision, 'deny');
+
+  // Non-asset receipt (assetDir: null) rejected when ASSET_DIR is dispatched even without STEP_GATE.
+  const nonAssetRecId = 'non-asset-scope';
+  const nonAssetRecPath = getPlanCouncilReceiptPath(ws, nonAssetRecId);
+  fs.mkdirSync(path.dirname(nonAssetRecPath), { recursive: true });
+  fs.writeFileSync(nonAssetRecPath, JSON.stringify({
+    status: 'APPROVED', assetDir: null, piece: null, gate: null, guideSha256: shaV1,
+    planSession: 'p-1', councilReviews: [{ conversationId: 'c-1', seat: 'art-audio', verdict: 'APPROVE' }, { conversationId: 'c-2', seat: 'art-qa', verdict: 'APPROVE' }]
+  }), 'utf8');
+  assert.equal(invokeDispatch(mkExec(`GUIDE_REF: references/eye-v1.md\nPLAN_RECEIPT: ${nonAssetRecId}`)).decision, 'deny');
+
+  // Missing guideSha256 in receipt rejected.
+  const eyeRecId = `${getStepGateSlug(ws, assetDir)}-eye-g1`;
+  const eyeRecPath = getPlanCouncilReceiptPath(ws, eyeRecId);
+  const writeEyeRec = obj => fs.writeFileSync(eyeRecPath, JSON.stringify(obj), 'utf8');
+  writeEyeRec({
+    status: 'APPROVED', assetDir, piece: 'eye', gate: 'G1', prevPartSha256: 'a'.repeat(64),
+    planSession: 'p-1', councilReviews: [{ conversationId: 'c-1', seat: 'art-audio', verdict: 'APPROVE' }, { conversationId: 'c-2', seat: 'art-qa', verdict: 'APPROVE' }]
+  });
+  assert.equal(invokeDispatch(mkExec(`PIECE: eye\nSTEP_GATE: G1\nGUIDE_REF: references/eye-v1.md\nPLAN_RECEIPT: ${eyeRecId}`)).decision, 'deny');
+
+  // Missing/stale prevPartSha256 rejected on EXECUTE; matching prevPartSha256 succeeds.
+  writeEyeRec({
+    status: 'APPROVED', assetDir, piece: 'eye', gate: 'G1', guideSha256: shaV1, prevPartSha256: 'b'.repeat(64),
+    planSession: 'p-1', councilReviews: [{ conversationId: 'c-1', seat: 'art-audio', verdict: 'APPROVE' }, { conversationId: 'c-2', seat: 'art-qa', verdict: 'APPROVE' }]
+  });
+  assert.equal(invokeDispatch(mkExec(`PIECE: eye\nSTEP_GATE: G1\nGUIDE_REF: references/eye-v1.md\nPLAN_RECEIPT: ${eyeRecId}`)).decision, 'deny');
+
+  writeEyeRec({
+    status: 'APPROVED', assetDir, piece: 'eye', gate: 'G1', guideSha256: shaV1, prevPartSha256: 'a'.repeat(64),
+    planSession: 'p-1', councilReviews: [{ conversationId: 'c-1', seat: 'art-audio', verdict: 'APPROVE' }, { conversationId: 'c-2', seat: 'art-qa', verdict: 'APPROVE' }]
+  });
+  assert.equal(invokeDispatch(mkExec(`PIECE: eye\nSTEP_GATE: G1\nGUIDE_REF: references/eye-v1.md\nPLAN_RECEIPT: ${eyeRecId}`)).decision, 'allow');
+
+  // Producer conversationId colliding with planSession or councilReviews denied on EXECUTE.
+  assert.equal(invokeDispatch(mkExec(`PIECE: eye\nSTEP_GATE: G1\nGUIDE_REF: references/eye-v1.md\nPLAN_RECEIPT: ${eyeRecId}`), { conversationId: 'p-1' }).decision, 'deny');
+  assert.equal(invokeDispatch(mkExec(`PIECE: eye\nSTEP_GATE: G1\nGUIDE_REF: references/eye-v1.md\nPLAN_RECEIPT: ${eyeRecId}`), { conversationId: 'c-2' }).decision, 'deny');
+
+  // Omitting PIECE: still validates receipt.piece against stepReceipt.activePiece.
+  writeEyeRec({
+    status: 'APPROVED', assetDir, piece: 'other_piece', gate: 'G1', guideSha256: shaV1, prevPartSha256: 'a'.repeat(64),
+    planSession: 'p-1', councilReviews: [{ conversationId: 'c-1', seat: 'art-audio', verdict: 'APPROVE' }, { conversationId: 'c-2', seat: 'art-qa', verdict: 'APPROVE' }]
+  });
+  assert.equal(invokeDispatch(mkExec(`STEP_GATE: G1\nGUIDE_REF: references/eye-v1.md\nPLAN_RECEIPT: ${eyeRecId}`)).decision, 'deny');
+
+  // Post-unlock-research: old PLAN_RECEIPT + old GUIDE_REF rejected until re-approved with unlockedGuideSha256.
+  fs.writeFileSync(stepPath, JSON.stringify({
+    assetDir, slug: getStepGateSlug(ws, assetDir), updatedAt: new Date().toISOString(),
+    status: 'RESEARCH_UNLOCKED', activePiece: 'eye',
+    gates: { G0: { status: 'PASS' }, G1: { status: 'RESEARCH_UNLOCKED', piece: 'eye', unlockedGuideSha256: shaV2 } },
+    pieces: {
+      mask: { G1: { status: 'PASS', targetSha256: 'a'.repeat(64), ts: '2027-01-01T10:00:00.000Z' } },
+      eye: { G1: { status: 'RESEARCH_UNLOCKED', attempts: 2, unlockedGuideSha256: shaV2 } }
+    }
+  }), 'utf8');
+  writeEyeRec({
+    status: 'APPROVED', assetDir, piece: 'eye', gate: 'G1', guideSha256: shaV1, prevPartSha256: 'a'.repeat(64),
+    planSession: 'p-1', councilReviews: [{ conversationId: 'c-1', seat: 'art-audio', verdict: 'APPROVE' }, { conversationId: 'c-2', seat: 'art-qa', verdict: 'APPROVE' }]
+  });
+  assert.equal(invokeDispatch(mkExec(`PIECE: eye\nSTEP_GATE: G1\nGUIDE_REF: references/eye-v1.md\nPLAN_RECEIPT: ${eyeRecId}`)).decision, 'deny');
+  writeEyeRec({
+    status: 'APPROVED', assetDir, piece: 'eye', gate: 'G1', guideSha256: shaV2, prevPartSha256: 'a'.repeat(64),
+    planSession: 'p-1', councilReviews: [{ conversationId: 'c-1', seat: 'art-audio', verdict: 'APPROVE' }, { conversationId: 'c-2', seat: 'art-qa', verdict: 'APPROVE' }]
+  });
+  assert.equal(invokeDispatch(mkExec(`PIECE: eye\nSTEP_GATE: G1\nGUIDE_REF: references/eye-v2.md\nPLAN_RECEIPT: ${eyeRecId}`)).decision, 'allow');
+
+  // R1-03: art-qa-measure clamps min_unoccluded_extent_ratio >= 1.15, vetoes missing/warped occluder, and vetoes incomplete/OOB source_crop_box.
+  const boxPath = path.join(assetDir, 'eye.glb');
+  fs.writeFileSync(boxPath, makeCleanBoxGlb());
+  const boxSha = sha256(fs.readFileSync(boxPath));
+  fs.writeFileSync(path.join(assetDir, 'proof', 'vis.jpg'), makeJpeg(1280, 960));
+  fs.writeFileSync(path.join(assetDir, 'proof', 'wire.jpg'), makeJpeg(1281, 960));
+  fs.writeFileSync(path.join(assetDir, 'proof', 'matcap.jpg'), makeJpeg(1282, 960));
+  fs.writeFileSync(path.join(assetDir, 'proof', 'c1.jpg'), makeJpeg(384, 384));
+  fs.writeFileSync(path.join(assetDir, 'proof', 'c2.jpg'), makeJpeg(385, 384));
+  fs.writeFileSync(path.join(assetDir, 'proof', 'c3.jpg'), makeJpeg(386, 384));
+  fs.writeFileSync(path.join(assetDir, 'proof', 'flat.png'), makeMaskPng(64, 64, (_x, y) => y >= 10));
+  fs.writeFileSync(path.join(assetDir, 'proof', 'src.png'), makeMaskPng(100, 100, () => true));
+  const isAlmond = (x, y) => (((x - 50) / 24) ** 2 + ((y - 50) / 14) ** 2) <= 1;
+  fs.writeFileSync(path.join(assetDir, 'proof', 'ref.png'), makeMaskPng(100, 100, isAlmond));
+  fs.writeFileSync(path.join(assetDir, 'proof', 'ren.png'), makeMaskPng(100, 100, isAlmond));
+  fs.writeFileSync(path.join(assetDir, 'proof', 'occ_ok.png'), makeMaskPng(100, 100, (x, y) => !isAlmond(x, y)));
+  fs.writeFileSync(path.join(assetDir, 'proof', 'occ_warp.png'), makeMaskPng(140, 100, (x, y) => !isAlmond(x, y)));
+
+  const writeR1Sub = (name, pv, extra = {}) => {
+    const p = path.join(assetDir, 'proof', `${name}.json`);
+    fs.writeFileSync(p, JSON.stringify({
+      gate: 'G1', workflow: 'modular-3d', mode: '3d', piece: 'eye',
+      target_path: 'eye.glb', target_sha256: boxSha,
+      visual_sheets: ['proof/vis.jpg'], macro_crops: ['proof/c1.jpg', 'proof/c2.jpg', 'proof/c3.jpg'],
+      wireframe_sheet: 'proof/wire.jpg', matcap_orientation_sheet: 'proof/matcap.jpg', flat_id_alpha: 'proof/flat.png',
+      paired_views: [pv], ...extra
+    }), 'utf8');
+    return p;
+  };
+  const mClamp = measureArtTarget(assetDir, writeR1Sub('clamp', { view: 'front', ref_mask_png: 'proof/ref.png', render_mask_png: 'proof/ren.png', occluder_mask_png: 'proof/occ_ok.png', min_unoccluded_extent_ratio: 0.5 }, { occluded_in_assembly: true }));
+  assert.ok(mClamp.trackA.vetoes.some(v => /COOKIE_CUTOUT_PART_DETECTED/.test(v)));
+  const mMissOcc = measureArtTarget(assetDir, writeR1Sub('miss_occ', { view: 'front', ref_mask_png: 'proof/ref.png', render_mask_png: 'proof/ren.png' }, { occluded_in_assembly: true }));
+  assert.ok(mMissOcc.trackA.vetoes.some(v => /OCCLUDER_MASK_INVALID/.test(v)));
+  const mWarpOcc = measureArtTarget(assetDir, writeR1Sub('warp_occ', { view: 'front', ref_mask_png: 'proof/ref.png', render_mask_png: 'proof/ren.png', occluder_mask_png: 'proof/occ_warp.png' }, { occluded_in_assembly: true }));
+  assert.ok(mWarpOcc.trackA.vetoes.some(v => /OCCLUDER_MASK_INVALID/.test(v)));
+  const mHalfCrop = measureArtTarget(assetDir, writeR1Sub('half_crop', { view: 'front', ref_mask_png: 'proof/ref.png', render_mask_png: 'proof/ren.png', source_ref_png: 'proof/src.png' }));
+  assert.ok(mHalfCrop.trackA.vetoes.some(v => /SOURCE_CROP_MALFORMED/.test(v)));
+  const mOobCrop = measureArtTarget(assetDir, writeR1Sub('oob_crop', { view: 'front', ref_mask_png: 'proof/ref.png', render_mask_png: 'proof/ren.png', source_ref_png: 'proof/src.png', source_crop_box: [10, 10, 120, 120] }));
+  assert.ok(mOobCrop.trackA.vetoes.some(v => /SOURCE_CROP_OUT_OF_BOUNDS/.test(v)));
+
+  // R1-04: RESEARCH_UNLOCKED blocks prune-qc, dept-gate, sync-guard, and unlock-research does not overwrite another piece's gates.G1.
+  let res = runNode(stepGate, ['prune-qc', '--asset-dir', assetDir, '--approved', '--json'], { env });
+  assert.equal(res.status, 1);
+  assert.ok(JSON.parse(res.stdout).errors.some(e => /RESEARCH_UNLOCKED/.test(e)));
+
+  const sgUnlocked = JSON.parse(runNode(syncGuard, [], { env, input: JSON.stringify({ cwd: ws, terminationReason: 'NO_TOOL_CALL', lastResponse: 'Done.' }) }).stdout);
+  assert.equal(sgUnlocked.decision, 'continue');
+
+  const handoffPath = path.join(ws, 'r1_handoff.md');
+  fs.writeFileSync(handoffPath, 'Status: VERIFIED\nEvidence: [confirmed] assets_source/characters/r1_eye/2d/parts/eye.png\nMeasurements: (none)\nNotes / Risks: none.\n', 'utf8');
+  res = runNode(deptGate, ['--role', 'art-audio', '--project', ws, '--handoff', handoffPath, '--touched', 'assets_source/characters/r1_eye/2d/parts/eye.png', '--json'], { env });
+  assert.equal(res.status, 1);
+  assert.ok(JSON.parse(res.stdout).errors.some(e => /RESEARCH_UNLOCKED/.test(e)));
+
+  // Unlocking blocked piece 'eye' preserves gates.G1 belonging to piece 'mask'.
+  fs.writeFileSync(stepPath, JSON.stringify({
+    version: 1, slug: getStepGateSlug(ws, assetDir), assetDir, workflow: 'character-fit', activePiece: 'mask',
+    status: 'BLOCKED_NEEDS_RESEARCH', updatedAt: new Date().toISOString(),
+    gates: { G0: { status: 'PASS' }, G1: { status: 'PASS', piece: 'mask', targetSha256: 'a'.repeat(64) } },
+    pieces: {
+      mask: { G1: { status: 'PASS', targetSha256: 'a'.repeat(64) } },
+      eye: { G1: { status: 'BLOCKED_NEEDS_RESEARCH', attempts: 2, lockedGuideSha256: shaV1 } }
+    }
+  }), 'utf8');
+  res = runNode(stepGate, ['unlock-research', '--asset-dir', assetDir, '--piece', 'eye', '--gate', 'G1', '--guide-ref', guideV2, '--hypothesis', 'Fix eye', '--json'], { env });
+  assert.equal(res.status, 0, res.stdout);
+  const afterUnlock = readStepGateReceipt(ws, assetDir);
+  assert.equal(afterUnlock.pieces.eye.G1.status, 'RESEARCH_UNLOCKED');
+  assert.equal(afterUnlock.gates.G1.piece, 'mask');
+  assert.equal(afterUnlock.gates.G1.status, 'PASS');
+
+  // R1-05: art-step-guard denies non-status plan-council and Producer-only step-gate for ALL non-producer roles.
+  for (const role of ['engineer', 'architect', 'qa', 'designer']) {
+    const runAg = CommandLine => JSON.parse(runNode(artGuard, [], {
+      env,
+      input: JSON.stringify({ cwd: ws, lastUserInput: `ROLE: ${role}\nDISPATCH_STAGE: EXECUTE`, toolCall: { args: { CommandLine } } })
+    }).stdout);
+    assert.equal(runAg('node .agent/tools/plan-council.mjs approve --receipt-id x').decision, 'deny', `Expected deny plan-council approve for ${role}`);
+    assert.equal(runAg('node .agent/tools/step-gate.mjs unlock-research --asset-dir x --gate G1 --guide-ref g --hypothesis h').decision, 'deny', `Expected deny unlock-research for ${role}`);
+    assert.equal(runAg('node .agent/tools/step-gate.mjs check --workflow modular-3d --gate G1 --asset-dir x').decision, 'deny', `Expected deny step-gate G1 for ${role}`);
+    assert.equal(runAg('cd .agent/tools; node plan-council.mjs approve --receipt-id x').decision, 'deny', `Expected deny cd bypass for ${role}`);
+    assert.equal(runAg('node .agent/tools/plan-council.mjs status --receipt-id x').decision, 'allow', `Expected allow plan-council status for ${role}`);
+    assert.equal(runAg('node .agent/tools/step-gate.mjs status --asset-dir x').decision, 'allow', `Expected allow step-gate status for ${role}`);
+  }
+
+  // R1-06: record-session rejects env spoofing & path traversal; approve rejects PLAN_PRODUCER_COLLISION; verifyPlanCouncilSession checks both transcripts; detectDispatchMetaFromPayload reads transcript with STUDIO_ROLE.
+  const execTr = writeTranscriptFile(path.join(ws, 'tr_exec_only.jsonl'), [
+    { step_index: 0, source: 'SYSTEM', type: 'GENERIC', content: '[Message] content=ROLE: engineer\nDISPATCH_STAGE: EXECUTE' }
+  ]);
+  res = runNode(planCouncil, ['record-session', '--conversation-id', 'spoof-1', '--transcript', execTr, '--json'], {
+    env: { ...env, STUDIO_DISPATCH_STAGE: 'PLAN' }
+  });
+  assert.equal(res.status, 1);
+  res = runNode(planCouncil, ['record-session', '--conversation-id', '../bad', '--transcript', execTr, '--json'], { env });
+  assert.equal(res.status, 1);
+  assert.ok(JSON.parse(res.stdout).errors.some(e => /INVALID_CONVERSATION_ID/.test(e)));
+
+  recordPlanCouncilSession(ws, { conversationId: 'prod-self', role: 'engineer', dispatchStage: 'PLAN' });
+  recordPlanCouncilSession(ws, { conversationId: 'c-other', role: 'architect', dispatchStage: 'COUNCIL_REVIEW', councilSeat: 'Architect' });
+  res = runNode(planCouncil, [
+    'approve', '--scope', 'core', '--step', 's1', '--plan-session', 'prod-self',
+    '--council', 'c-other:Architect:APPROVE', '--guide-ref', 'references/eye-v1.md',
+    '--separation', 'Clean separation of systems', '--downstream', 'Verified downstream contracts', '--json'
+  ], { env: { ...env, STUDIO_CONVERSATION_ID: 'prod-self' } });
+  assert.equal(res.status, 1);
+  assert.ok(JSON.parse(res.stdout).errors.some(e => /PLAN_PRODUCER_COLLISION/.test(e)));
+
+  // verifyPlanCouncilSession checks transcript_full.jsonl even when transcript.jsonl exists without DISPATCH_STAGE.
+  const dualConv = '33333333-cccc-4444-8888-333333333333';
+  const dualLogDir = path.join(brainRoot, dualConv, '.system_generated', 'logs');
+  writeTranscriptFile(path.join(dualLogDir, 'transcript.jsonl'), [{ step_index: 0, source: 'SYSTEM_SDK', type: 'GENERIC', content: '[Skill Map]' }]);
+  writeTranscriptFile(path.join(dualLogDir, 'transcript_full.jsonl'), [
+    { step_index: 0, source: 'SYSTEM', type: 'GENERIC', content: '[Message] content=ROLE: art-audio\nDISPATCH_STAGE: PLAN' }
+  ]);
+  const prevRoot = process.env.STUDIO_TRANSCRIPT_ROOT;
+  process.env.STUDIO_TRANSCRIPT_ROOT = brainRoot;
+  t.after(() => {
+    if (prevRoot === undefined) delete process.env.STUDIO_TRANSCRIPT_ROOT;
+    else process.env.STUDIO_TRANSCRIPT_ROOT = prevRoot;
+  });
+  assert.equal(verifyPlanCouncilSession(ws, dualConv, 'PLAN').ok, true);
+
+  // detectDispatchMetaFromPayload reads transcriptPath when STUDIO_ROLE is set and lastUserInput is empty.
+  const prevRole = process.env.STUDIO_ROLE;
+  process.env.STUDIO_ROLE = 'art-audio';
+  t.after(() => {
+    if (prevRole === undefined) delete process.env.STUDIO_ROLE;
+    else process.env.STUDIO_ROLE = prevRole;
+  });
+  const envTrMeta = detectDispatchMetaFromPayload({ lastUserInput: '', transcriptPath: path.join(dualLogDir, 'transcript_full.jsonl') });
+  assert.equal(envTrMeta.role, 'art-audio');
+  assert.equal(envTrMeta.dispatchStage, 'PLAN');
+});
+

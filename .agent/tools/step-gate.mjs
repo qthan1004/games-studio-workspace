@@ -924,7 +924,7 @@ if (command === 'unlock-research') {
   if (targetPiece && existing.pieces?.[targetPiece]?.[targetGate]) {
     existing.pieces[targetPiece][targetGate] = { ...existing.pieces[targetPiece][targetGate], ...unlockedPatch };
   }
-  if (existing.gates?.[targetGate]) {
+  if (existing.gates?.[targetGate] && (!targetPiece || !existing.gates[targetGate].piece || existing.gates[targetGate].piece === targetPiece)) {
     existing.gates[targetGate] = { ...existing.gates[targetGate], ...unlockedPatch };
   }
   existing.researchHistory = Array.isArray(existing.researchHistory) ? existing.researchHistory : [];
@@ -1024,20 +1024,20 @@ if (command === 'prune-qc') {
   if (!existingReceipt) {
     g4Blockers.push('No step-gate receipt found; at least one of G1..G3 must PASS before G4 prune-qc.');
   } else {
-    if (existingReceipt.status === 'ITERATING' || existingReceipt.status === 'BLOCKED_NEEDS_RESEARCH') {
+    if (existingReceipt.status === 'ITERATING' || existingReceipt.status === 'BLOCKED_NEEDS_RESEARCH' || existingReceipt.status === 'RESEARCH_UNLOCKED') {
       g4Blockers.push(`Receipt status is ${existingReceipt.status}; resolve active gate failures before G4 prune-qc.`);
     }
     if (existingReceipt.gates?.G0?.status === 'BLOCKED_NEEDS_SPLITTING' || existingReceipt.status === 'BLOCKED_NEEDS_SPLITTING') {
       g4Blockers.push('G0 status is BLOCKED_NEEDS_SPLITTING; cannot run G4 prune-qc.');
     }
     for (const [gKey, gVal] of Object.entries(existingReceipt.gates || {})) {
-      if (gVal?.status === 'ITERATING' || gVal?.status === 'BLOCKED_NEEDS_SPLITTING' || gVal?.status === 'BLOCKED_NEEDS_RESEARCH') {
+      if (gVal?.status === 'ITERATING' || gVal?.status === 'BLOCKED_NEEDS_SPLITTING' || gVal?.status === 'BLOCKED_NEEDS_RESEARCH' || gVal?.status === 'RESEARCH_UNLOCKED') {
         g4Blockers.push(`Gate ${gKey} status is ${gVal.status}; cannot run G4 prune-qc.`);
       }
     }
     for (const [pName, pGates] of Object.entries(existingReceipt.pieces || {})) {
       for (const [gKey, gVal] of Object.entries(pGates || {})) {
-        if (gVal?.status === 'ITERATING' || gVal?.status === 'BLOCKED_NEEDS_SPLITTING' || gVal?.status === 'BLOCKED_NEEDS_RESEARCH') {
+        if (gVal?.status === 'ITERATING' || gVal?.status === 'BLOCKED_NEEDS_SPLITTING' || gVal?.status === 'BLOCKED_NEEDS_RESEARCH' || gVal?.status === 'RESEARCH_UNLOCKED') {
           g4Blockers.push(`Piece '${pName}' gate ${gKey} status is ${gVal.status}; cannot run G4 prune-qc.`);
         }
       }
@@ -1163,18 +1163,20 @@ function invalidatePieceDownstream(rec, pieceName, stamp) {
 }
 
 function hasAnyPieceIterating(rec) {
+  const unresolved = new Set(['ITERATING', 'BLOCKED_NEEDS_RESEARCH', 'RESEARCH_UNLOCKED']);
   return Object.values(rec.pieces || {}).some(
-    p => p?.G1?.status === 'ITERATING' || p?.G2?.status === 'ITERATING' ||
-      p?.G1?.status === 'BLOCKED_NEEDS_RESEARCH' || p?.G2?.status === 'BLOCKED_NEEDS_RESEARCH'
+    p => unresolved.has(p?.G1?.status) || unresolved.has(p?.G2?.status)
   );
 }
 
 function resolveAggregateStatusAfterPass(rec) {
-  const anyBlocked = Object.values(rec.pieces || {}).some(
-    p => p?.G1?.status === 'BLOCKED_NEEDS_RESEARCH' || p?.G2?.status === 'BLOCKED_NEEDS_RESEARCH'
-  ) || Object.values(rec.gates || {}).some(g => g?.status === 'BLOCKED_NEEDS_RESEARCH');
-  if (anyBlocked) return 'BLOCKED_NEEDS_RESEARCH';
-  return hasAnyPieceIterating(rec) ? 'ITERATING' : 'PASS';
+  const hasStatus = target =>
+    Object.values(rec.pieces || {}).some(p => p?.G1?.status === target || p?.G2?.status === target) ||
+    Object.values(rec.gates || {}).some(g => g?.status === target);
+  if (hasStatus('BLOCKED_NEEDS_RESEARCH')) return 'BLOCKED_NEEDS_RESEARCH';
+  if (hasStatus('ITERATING')) return 'ITERATING';
+  if (hasStatus('RESEARCH_UNLOCKED')) return 'RESEARCH_UNLOCKED';
+  return 'PASS';
 }
 
 function checkPieceReadyForG3(rec, pieceName, label) {

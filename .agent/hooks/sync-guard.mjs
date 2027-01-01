@@ -115,7 +115,7 @@ function incrementStrike(gateDir, slug, gitStatusHash) {
   return state.strikes;
 }
 
-const BLOCKING_STEP_STATUSES = new Set(['ITERATING', 'BLOCKED_NEEDS_RESEARCH']);
+const BLOCKING_STEP_STATUSES = new Set(['ITERATING', 'BLOCKED_NEEDS_RESEARCH', 'RESEARCH_UNLOCKED']);
 
 function isReceiptIterating(receipt) {
   if (!receipt || typeof receipt !== 'object') return false;

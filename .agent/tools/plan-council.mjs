@@ -4,11 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import {
-  detectDispatchMetaFromPayload,
+  findLatestPrevPassingPart,
   getPlanCouncilDir,
   getPlanCouncilReceiptPath,
   getStepGateReceiptPath,
   getStepGateSlug,
+  readDispatchMetaFromTranscriptHead,
   readStepGateReceipt,
   recordPlanCouncilSession,
   resolveWorkspace,
@@ -75,29 +76,6 @@ function resolveGuideFile(ws, assetDir, rawRef) {
   return null;
 }
 
-function findLatestPrevPassingPart(stepReceipt, currentPiece) {
-  let latest = null;
-  for (const [otherPiece, pGates] of Object.entries(stepReceipt?.pieces || {})) {
-    if (otherPiece === currentPiece || !pGates || typeof pGates !== 'object') continue;
-    for (const gName of ['G2', 'G1']) {
-      const g = pGates[gName];
-      if (g?.status !== 'PASS' || !g?.targetSha256) continue;
-      const tsMs = Date.parse(g.ts || '') || 0;
-      const rank = gName === 'G2' ? 2 : 1;
-      if (!latest || tsMs > latest.tsMs || (tsMs === latest.tsMs && rank > latest.rank)) {
-        latest = {
-          piece: otherPiece,
-          gate: gName,
-          targetSha256: String(g.targetSha256).trim().toLowerCase(),
-          tsMs,
-          rank
-        };
-      }
-    }
-  }
-  return latest;
-}
-
 const { values, positionals } = parseArgs({
   options: {
     'conversation-id': { type: 'string' },
@@ -141,13 +119,16 @@ if (command === 'record-session') {
   if (!convId || !transcriptRaw) {
     outputAndExit({ ok: false, command, status: 'ERROR', errors: ['record-session requires --conversation-id <id> and --transcript <path>.'] }, 2, asJson);
   }
+  if (/[\\/]|\.\./.test(convId)) {
+    outputAndExit({ ok: false, command, status: 'REJECTED', errors: [`INVALID_CONVERSATION_ID: '${convId}' cannot contain path separators or '..'.`] }, 1, asJson);
+  }
   const transcriptPath = path.isAbsolute(transcriptRaw)
     ? path.resolve(transcriptRaw)
     : path.resolve(process.cwd(), transcriptRaw);
   if (!fs.existsSync(transcriptPath) || !fs.statSync(transcriptPath).isFile()) {
     outputAndExit({ ok: false, command, status: 'REJECTED', errors: [`Transcript file not found: ${transcriptRaw}`] }, 1, asJson);
   }
-  const meta = detectDispatchMetaFromPayload({ transcriptPath, cwd: process.cwd() });
+  const meta = readDispatchMetaFromTranscriptHead(transcriptPath, null);
   if (meta.dispatchStage !== 'PLAN' && meta.dispatchStage !== 'COUNCIL_REVIEW') {
     outputAndExit({
       ok: false,
@@ -252,6 +233,9 @@ if (councilItems.length < minSeats) {
 }
 
 const producerConvId = String(process.env.STUDIO_CONVERSATION_ID || '').trim();
+if (producerConvId && planSession && planSession === producerConvId) {
+  errors.push(`PLAN_PRODUCER_COLLISION: planSession '${planSession}' matches Producer STUDIO_CONVERSATION_ID.`);
+}
 const seenCouncilConvs = new Set();
 const councilReviews = [];
 

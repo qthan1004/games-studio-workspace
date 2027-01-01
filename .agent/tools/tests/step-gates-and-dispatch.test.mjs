@@ -1187,6 +1187,7 @@ test('hooks: subagent-dispatch-guard enforces Point 2..5 models, Art floor, skil
   const assetDir = path.join(ws, 'assets_source', 'weapons', 'axe_01');
   fs.mkdirSync(assetDir, { recursive: true });
   const guideRel = '.agent/skills/roles/art-audio/SKILL.md';
+  const guideSha = sha256File(path.join(ws, guideRel));
   const rPath = getStepGateReceiptPath(ws, assetDir);
   const writePlanReceipt = gate => {
     const recId = `${getStepGateSlug(ws, assetDir)}-axe-${gate}`.toLowerCase();
@@ -1198,6 +1199,7 @@ test('hooks: subagent-dispatch-guard enforces Point 2..5 models, Art floor, skil
       assetDir,
       piece: 'axe',
       gate,
+      guideSha256: guideSha,
       planSession: `plan-sess-${gate}`,
       councilReviews: [
         { conversationId: `council-a-${gate}`, seat: 'art-audio', verdict: 'APPROVE' },

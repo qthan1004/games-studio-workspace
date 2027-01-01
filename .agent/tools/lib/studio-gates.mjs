@@ -155,6 +155,29 @@ export function readStepGateReceipt(workspace, assetDir) {
   }
 }
 
+export function findLatestPrevPassingPart(stepReceipt, currentPiece) {
+  let latest = null;
+  for (const [otherPiece, pGates] of Object.entries(stepReceipt?.pieces || {})) {
+    if (otherPiece === currentPiece || !pGates || typeof pGates !== 'object') continue;
+    for (const gName of ['G2', 'G1']) {
+      const g = pGates[gName];
+      if (g?.status !== 'PASS' || !g?.targetSha256) continue;
+      const tsMs = Date.parse(g.ts || '') || 0;
+      const rank = gName === 'G2' ? 2 : 1;
+      if (!latest || tsMs > latest.tsMs || (tsMs === latest.tsMs && rank > latest.rank)) {
+        latest = {
+          piece: otherPiece,
+          gate: gName,
+          targetSha256: String(g.targetSha256).trim().toLowerCase(),
+          tsMs,
+          rank
+        };
+      }
+    }
+  }
+  return latest;
+}
+
 function normalizePathKey(targetPath) {
   return path.resolve(String(targetPath || ''))
     .replace(/\\/g, '/')
@@ -351,7 +374,7 @@ function inspectTranscriptStepMeta(step, allowedRoles) {
   return { done: false };
 }
 
-function readDispatchMetaFromTranscriptHead(filePath, allowedRoles) {
+export function readDispatchMetaFromTranscriptHead(filePath, allowedRoles = null) {
   let fd;
   try {
     fd = fs.openSync(filePath, 'r');
@@ -419,6 +442,27 @@ function readDispatchMetaFromTranscriptHead(filePath, allowedRoles) {
   }
 }
 
+function resolveTranscriptPathFromPayload(payload) {
+  const rawPath = payload?.transcriptPath || payload?.transcript_path;
+  if (!rawPath || typeof rawPath !== 'string' || !rawPath.trim()) return '';
+  const baseCwd = (typeof payload?.cwd === 'string' && payload.cwd.trim())
+    ? path.resolve(payload.cwd.trim())
+    : process.cwd();
+  const trimmedPath = rawPath.trim();
+  const resolvedPath = path.isAbsolute(trimmedPath) ? trimmedPath : path.resolve(baseCwd, trimmedPath);
+  const candidates = [resolvedPath];
+  if (path.basename(resolvedPath).toLowerCase() === 'transcript.jsonl') {
+    candidates.push(path.join(path.dirname(resolvedPath), 'transcript_full.jsonl'));
+  }
+  for (const candidate of candidates) {
+    try {
+      const stat = fs.statSync(candidate);
+      if (stat.isFile() && stat.size > 0) return candidate;
+    } catch { /* try next candidate path */ }
+  }
+  return '';
+}
+
 // Detect active role and dispatch metadata from env, direct prompt, or pre-model transcript head.
 export function detectDispatchMetaFromPayload(payload, allowedRoles = null) {
   const envRole = String(process.env.STUDIO_ROLE || '').trim().toLowerCase();
@@ -431,47 +475,26 @@ export function detectDispatchMetaFromPayload(payload, allowedRoles = null) {
     councilSeat: envSeat || meta.councilSeat
   });
 
-  if (envRole) {
-    const role = isAllowedRole(envRole, allowedRoles) ? envRole : '';
-    const directText = String(payload?.lastUserInput || payload?.prompt || '');
-    const parsed = (USER_ROLE_TAG_RE.test(directText) || DIRECT_SYSTEM_MESSAGE_ROLE_RE.test(directText))
-      ? parseDispatchFieldsFromText(directText)
-      : { dispatchStage: '', councilSeat: '', guideRef: '', planReceipt: '' };
-    return applyEnvOverrides({ role, ...parsed });
-  }
-
   const directText = String(payload?.lastUserInput || payload?.prompt || '');
   const directMatch = USER_ROLE_TAG_RE.exec(directText) || DIRECT_SYSTEM_MESSAGE_ROLE_RE.exec(directText);
+
+  if (envRole) {
+    const role = isAllowedRole(envRole, allowedRoles) ? envRole : '';
+    if (directMatch) {
+      return applyEnvOverrides({ role, ...parseDispatchFieldsFromText(directText) });
+    }
+    const filePath = resolveTranscriptPathFromPayload(payload);
+    const trMeta = filePath ? readDispatchMetaFromTranscriptHead(filePath, null) : emptyDispatchMeta();
+    return applyEnvOverrides({ ...trMeta, role });
+  }
+
   if (directMatch) {
     const tagged = directMatch[1].toLowerCase();
     if (!isAllowedRole(tagged, allowedRoles)) return applyEnvOverrides(emptyDispatchMeta());
     return applyEnvOverrides({ role: tagged, ...parseDispatchFieldsFromText(directText) });
   }
 
-  const rawPath = payload?.transcriptPath || payload?.transcript_path;
-  if (!rawPath || typeof rawPath !== 'string' || !rawPath.trim()) {
-    return applyEnvOverrides(emptyDispatchMeta());
-  }
-  const baseCwd = (typeof payload?.cwd === 'string' && payload.cwd.trim())
-    ? path.resolve(payload.cwd.trim())
-    : process.cwd();
-  const trimmedPath = rawPath.trim();
-  const resolvedPath = path.isAbsolute(trimmedPath) ? trimmedPath : path.resolve(baseCwd, trimmedPath);
-  const candidates = [resolvedPath];
-  if (path.basename(resolvedPath).toLowerCase() === 'transcript.jsonl') {
-    candidates.push(path.join(path.dirname(resolvedPath), 'transcript_full.jsonl'));
-  }
-
-  let filePath = '';
-  for (const candidate of candidates) {
-    try {
-      const stat = fs.statSync(candidate);
-      if (stat.isFile() && stat.size > 0) {
-        filePath = candidate;
-        break;
-      }
-    } catch { /* try next candidate path */ }
-  }
+  const filePath = resolveTranscriptPathFromPayload(payload);
   if (!filePath) return applyEnvOverrides(emptyDispatchMeta());
 
   return applyEnvOverrides(readDispatchMetaFromTranscriptHead(filePath, allowedRoles));
@@ -514,9 +537,10 @@ export function verifyPlanCouncilSession(workspace, conversationId, expectedStag
     : path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
   const logDir = path.join(transcriptRoot, convId, '.system_generated', 'logs');
   const candidates = [
-    path.join(logDir, 'transcript.jsonl'),
-    path.join(logDir, 'transcript_full.jsonl')
+    path.join(logDir, 'transcript_full.jsonl'),
+    path.join(logDir, 'transcript.jsonl')
   ];
+  let lastMismatch = null;
   for (const cand of candidates) {
     try {
       const stat = fs.statSync(cand);
@@ -534,10 +558,14 @@ export function verifyPlanCouncilSession(workspace, conversationId, expectedStag
       });
       return { ok: true, meta: saved?.record || { conversationId: convId, ...meta } };
     }
+    lastMismatch = meta;
+  }
+
+  if (lastMismatch) {
     return {
       ok: false,
-      meta,
-      reason: `Transcript for '${convId}' has DISPATCH_STAGE '${meta.dispatchStage || 'none'}', expected '${expected}'.`
+      meta: lastMismatch,
+      reason: `Transcript for '${convId}' has DISPATCH_STAGE '${lastMismatch.dispatchStage || 'none'}', expected '${expected}'.`
     };
   }
 

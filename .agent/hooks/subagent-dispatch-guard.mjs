@@ -3,6 +3,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  extractConversationIdFromPayload,
+  findLatestPrevPassingPart,
+  getPlanCouncilDir,
   getPlanCouncilReceiptPath,
   getStepGateSlug,
   readStepGateReceipt,
@@ -53,27 +56,47 @@ function resolveAssetDir(rawDir, workspace, cwd) {
   return fromCwd;
 }
 
+function isInsideDir(parentDir, targetPath) {
+  const normParent = path.resolve(parentDir).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const normTarget = path.resolve(targetPath).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  return normTarget.startsWith(normParent + '/');
+}
+
 function resolvePlanReceiptPath(planReceiptRaw, { workspace, cwd, workspacePaths, assetDir, piece, gate, stepReceipt }) {
+  const councilDir = getPlanCouncilDir(workspace);
   const clean = String(planReceiptRaw || '').trim().replace(/^["'`]|["'`]$/g, '');
   if (clean) {
     if (/[\\/]|(?:\.json)$/i.test(clean)) {
       const direct = resolveSkillPath(clean, workspace, cwd, workspacePaths);
-      if (direct) return direct;
+      if (!direct) return { path: '', error: `PLAN_RECEIPT file not found: '${clean}'.` };
+      const realCouncil = fs.existsSync(councilDir) ? fs.realpathSync(councilDir) : path.resolve(councilDir);
+      const realDirect = fs.realpathSync(direct);
+      if (!isInsideDir(realCouncil, realDirect) || !/^receipt-[^/\\]+\.json$/i.test(path.basename(realDirect))) {
+        return { path: '', error: `PLAN_RECEIPT path '${clean}' must reside inside '${councilDir}' as receipt-*.json.` };
+      }
+      return { path: realDirect, error: null };
     }
-    const byId = getPlanCouncilReceiptPath(workspace, clean);
-    if (fs.existsSync(byId)) return byId;
-    return byId;
+    return { path: getPlanCouncilReceiptPath(workspace, clean), error: null };
   }
   if (assetDir && gate) {
     const effectivePiece = piece || stepReceipt?.activePiece || '';
     if (effectivePiece) {
-      return getPlanCouncilReceiptPath(workspace, `${getStepGateSlug(workspace, assetDir)}-${effectivePiece}-${gate}`);
+      return { path: getPlanCouncilReceiptPath(workspace, `${getStepGateSlug(workspace, assetDir)}-${effectivePiece}-${gate}`), error: null };
     }
   }
-  return '';
+  return { path: '', error: null };
 }
 
-function validateApprovedPlanReceipt(receiptPath, { isArtDomain, gate, piece, assetDir, resolvedGuide }) {
+function validateApprovedPlanReceipt(receiptPath, {
+  isArtDomain,
+  gate,
+  piece,
+  effectivePiece,
+  assetDir,
+  resolvedGuide,
+  stepReceipt,
+  producerConvId
+}) {
   if (!receiptPath || !fs.existsSync(receiptPath) || !fs.statSync(receiptPath).isFile()) {
     return `PLAN_RECEIPT not found (${receiptPath || 'missing'}); run plan-council.mjs approve before DISPATCH_STAGE EXECUTE.`;
   }
@@ -95,6 +118,9 @@ function validateApprovedPlanReceipt(receiptPath, { isArtDomain, gate, piece, as
   if (!planSession) {
     return 'PLAN_RECEIPT missing verified non-empty planSession.';
   }
+  if (producerConvId && planSession === producerConvId) {
+    return `PLAN_RECEIPT planSession '${planSession}' collides with Producer conversationId.`;
+  }
   const seenConvs = new Set();
   for (let i = 0; i < reviews.length; i++) {
     const r = reviews[i];
@@ -107,24 +133,52 @@ function validateApprovedPlanReceipt(receiptPath, { isArtDomain, gate, piece, as
     if (convId === planSession) {
       return `PLAN_RECEIPT councilReviews[${i}] conversationId collides with planSession '${planSession}'.`;
     }
+    if (producerConvId && convId === producerConvId) {
+      return `PLAN_RECEIPT councilReviews[${i}] conversationId '${convId}' collides with Producer conversationId.`;
+    }
     if (seenConvs.has(convId)) {
       return `PLAN_RECEIPT duplicates council conversationId '${convId}'.`;
     }
     seenConvs.add(convId);
   }
-  if (assetDir && receipt.assetDir && path.resolve(receipt.assetDir).toLowerCase() !== path.resolve(assetDir).toLowerCase()) {
-    return `PLAN_RECEIPT assetDir '${receipt.assetDir}' !== dispatched ASSET_DIR '${assetDir}'.`;
+  if (assetDir) {
+    const recAssetDir = String(receipt.assetDir || '').trim();
+    if (!recAssetDir || path.resolve(recAssetDir).toLowerCase() !== path.resolve(assetDir).toLowerCase()) {
+      return `PLAN_RECEIPT assetDir '${recAssetDir || 'missing'}' !== dispatched ASSET_DIR '${assetDir}'.`;
+    }
   }
   if (gate && String(receipt.gate || '').trim().toUpperCase() !== gate) {
     return `PLAN_RECEIPT gate '${receipt.gate || 'missing'}' !== dispatched STEP_GATE '${gate}'.`;
   }
-  if (piece && String(receipt.piece || '').trim() !== piece) {
-    return `PLAN_RECEIPT piece '${receipt.piece || 'missing'}' !== dispatched PIECE '${piece}'.`;
+  const requiredPiece = piece || (assetDir ? effectivePiece : '');
+  if (requiredPiece && String(receipt.piece || '').trim() !== requiredPiece) {
+    return `PLAN_RECEIPT piece '${receipt.piece || 'missing'}' !== expected piece '${requiredPiece}'.`;
   }
-  if (resolvedGuide && receipt.guideSha256) {
-    const actualGuideSha = crypto.createHash('sha256').update(fs.readFileSync(resolvedGuide)).digest('hex');
-    if (actualGuideSha !== String(receipt.guideSha256).trim().toLowerCase()) {
-      return `PLAN_RECEIPT guideSha256 '${receipt.guideSha256}' is stale against current GUIDE_REF SHA-256 '${actualGuideSha}'; re-run plan-council.mjs approve.`;
+  const receiptGuideSha = String(receipt.guideSha256 || '').trim().toLowerCase();
+  if (!receiptGuideSha) {
+    return 'PLAN_RECEIPT missing required guideSha256; re-run plan-council.mjs approve.';
+  }
+  const actualGuideSha = crypto.createHash('sha256').update(fs.readFileSync(resolvedGuide)).digest('hex');
+  if (actualGuideSha !== receiptGuideSha) {
+    return `PLAN_RECEIPT guideSha256 '${receiptGuideSha}' is stale against current GUIDE_REF SHA-256 '${actualGuideSha}'; re-run plan-council.mjs approve.`;
+  }
+  if (assetDir && stepReceipt) {
+    const effectiveGate = gate || String(receipt.gate || '').trim().toUpperCase();
+    const targetState = (effectiveGate && effectivePiece && stepReceipt.pieces?.[effectivePiece]?.[effectiveGate]) ||
+      (effectiveGate && stepReceipt.gates?.[effectiveGate]) ||
+      null;
+    if (targetState && (targetState.status === 'RESEARCH_UNLOCKED' || targetState.unlockedGuideSha256)) {
+      const unlockedSha = String(targetState.unlockedGuideSha256 || '').trim().toLowerCase();
+      if (!unlockedSha || actualGuideSha !== unlockedSha || receiptGuideSha !== unlockedSha) {
+        return `PLAN_RECEIPT and GUIDE_REF must match post-research unlockedGuideSha256 '${unlockedSha || 'missing'}'; re-run plan-council.mjs approve with the updated guide.`;
+      }
+    }
+    const prevPart = findLatestPrevPassingPart(stepReceipt, effectivePiece);
+    if (prevPart) {
+      const recPrevSha = String(receipt.prevPartSha256 || '').trim().toLowerCase();
+      if (recPrevSha !== prevPart.targetSha256) {
+        return `PLAN_RECEIPT prevPartSha256 '${recPrevSha || 'missing'}' !== latest passing part '${prevPart.piece}' (${prevPart.gate}) targetSha256 '${prevPart.targetSha256}'; re-run plan-council.mjs approve with --prev-part-sha256.`;
+      }
     }
   }
   return null;
@@ -324,7 +378,9 @@ process.stdin.on('end', () => {
         if (!resolvedGuide || !fs.statSync(resolvedGuide).isFile()) {
           return deny(`Subagent Dispatch Guard: DISPATCH_STAGE EXECUTE requires an existing GUIDE_REF: file (got '${guideRefRaw || 'missing'}').`);
         }
-        const receiptPath = resolvePlanReceiptPath(planReceiptRaw, {
+        const effectivePiece = piece || stepReceipt?.activePiece || '';
+        const producerConvId = extractConversationIdFromPayload(payload);
+        const receiptLookup = resolvePlanReceiptPath(planReceiptRaw, {
           workspace,
           cwd,
           workspacePaths: payload?.workspacePaths,
@@ -333,12 +389,18 @@ process.stdin.on('end', () => {
           gate: stepGate,
           stepReceipt
         });
-        const receiptErr = validateApprovedPlanReceipt(receiptPath, {
+        if (receiptLookup.error) {
+          return deny(`Subagent Dispatch Guard: ${receiptLookup.error}`);
+        }
+        const receiptErr = validateApprovedPlanReceipt(receiptLookup.path, {
           isArtDomain,
           gate: stepGate,
           piece,
+          effectivePiece,
           assetDir: resolvedAssetDir,
-          resolvedGuide
+          resolvedGuide,
+          stepReceipt,
+          producerConvId
         });
         if (receiptErr) {
           return deny(`Subagent Dispatch Guard: ${receiptErr}`);
