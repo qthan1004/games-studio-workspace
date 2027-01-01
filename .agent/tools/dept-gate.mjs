@@ -256,6 +256,7 @@ if (role === 'art-audio') {
   }
   const graphs = new Map();
   const touchedAssetDirs = new Set();
+  const validatedQcStems = new Set();
   for (const rel of touchedList) {
     const file = path.resolve(projectRoot, rel);
     const relative = path.relative(projectRoot, file).replace(/\\/g, '/');
@@ -264,15 +265,27 @@ if (role === 'art-audio') {
       continue;
     }
     try {
-      if (/(?:^|\/)qc_evidence\/[^/]+\.md$/i.test(relative)) {
-        const qc = validateQcPair(file);
-        if (!qc.ok) {
-          for (const qcErr of qc.errors) errors.push(`${rel}: ${qcErr}`);
+      const isQcEvidenceFile = /(?:^|\/)qc_evidence\/[^/]+\.(?:md|png|webp|jpe?g)$/i.test(relative);
+      if (isQcEvidenceFile) {
+        const stemKey = file.slice(0, -path.extname(file).length).replace(/\\/g, '/').toLowerCase();
+        if (!validatedQcStems.has(stemKey)) {
+          validatedQcStems.add(stemKey);
+          const qc = validateQcPair(file);
+          if (!qc.ok) {
+            for (const qcErr of qc.errors) errors.push(`${rel}: ${qcErr}`);
+          }
         }
       }
       const assetDirMatch = relative.match(/^(assets_source\/[^/]+\/[^/]+)(?:\/|$)/i);
       if (assetDirMatch) {
         touchedAssetDirs.add(path.join(projectRoot, assetDirMatch[1]));
+      }
+      for (const root of runtimeRoots) {
+        if (!relative.startsWith(root + '/')) continue;
+        const segments = relative.slice(root.length + 1).split('/');
+        if (segments.length >= 3) {
+          touchedAssetDirs.add(path.join(projectRoot, 'assets_source', segments[0], segments[1]));
+        }
       }
       if (/\.glb$/i.test(file)) {
         readGlb(fs.readFileSync(file));
@@ -289,7 +302,7 @@ if (role === 'art-audio') {
       }
       if (/\.(png|webp)$/i.test(file)) {
         const info = rasterInfo(fs.readFileSync(file), file);
-        if (values['require-alpha'] && !info.hasAlpha) errors.push('Missing required alpha channel in ' + rel);
+        if (!isQcEvidenceFile && values['require-alpha'] && !info.hasAlpha) errors.push('Missing required alpha channel in ' + rel);
       }
       if (path.basename(file) === 'assembly_graph.json' && !graphs.has(file)) graphs.set(file, undefined);
       const source = relative.match(/^assets_source\/([^/]+)\/([^/]+)\/.+\.(glb|png|webp)$/i);
@@ -302,16 +315,28 @@ if (role === 'art-audio') {
     }
   }
   const wsForGates = resolveWorkspace();
+  const badGateStatuses = new Set(['ITERATING', 'BLOCKED_NEEDS_SPLITTING']);
   for (const assetDir of touchedAssetDirs) {
     const receipt = readStepGateReceipt(wsForGates, assetDir);
     if (!receipt) continue;
     const relAsset = path.relative(projectRoot, assetDir).replace(/\\/g, '/');
-    if (receipt.gates?.G0?.status === 'BLOCKED_NEEDS_SPLITTING') {
-      errors.push(`${relAsset}: step-gate G0 is BLOCKED_NEEDS_SPLITTING.`);
-      continue;
+    if (badGateStatuses.has(receipt.status)) {
+      errors.push(`${relAsset}: step-gate receipt status is '${receipt.status}'.`);
+    }
+    for (const [gKey, gVal] of Object.entries(receipt.gates || {})) {
+      if (badGateStatuses.has(gVal?.status)) {
+        errors.push(`${relAsset}: step-gate ${gKey} status is '${gVal.status}'.`);
+      }
+    }
+    for (const [pName, pGates] of Object.entries(receipt.pieces || {})) {
+      for (const [gKey, gVal] of Object.entries(pGates || {})) {
+        if (badGateStatuses.has(gVal?.status)) {
+          errors.push(`${relAsset}: piece '${pName}' step-gate ${gKey} status is '${gVal.status}'.`);
+        }
+      }
     }
     const latestKey = ['G4', 'G3', 'G2', 'G1', 'G0'].find(k => receipt.gates?.[k]);
-    if (latestKey && receipt.gates[latestKey]?.status !== 'PASS') {
+    if (latestKey && receipt.gates[latestKey]?.status !== 'PASS' && !badGateStatuses.has(receipt.gates[latestKey]?.status)) {
       errors.push(`${relAsset}: latest step-gate ${latestKey} status is '${receipt.gates[latestKey]?.status}' (expected PASS).`);
     }
   }

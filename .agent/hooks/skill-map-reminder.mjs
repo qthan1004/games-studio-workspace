@@ -58,23 +58,79 @@ function scanLabSkills(labRoot) {
 function scanProjectSkills(projectsRoot) {
   if (!fs.existsSync(projectsRoot)) return [];
   const found = [];
-  try {
-    for (const proj of fs.readdirSync(projectsRoot, { withFileTypes: true })) {
-      if (!proj.isDirectory() || proj.name.startsWith('.')) continue;
-      const skillsDir = path.join(projectsRoot, proj.name, '.agent', 'skills');
-      if (!fs.existsSync(skillsDir)) continue;
-      const names = fs.readdirSync(skillsDir, { withFileTypes: true })
-        .filter(e => e.isDirectory() && fs.existsSync(path.join(skillsDir, e.name, 'SKILL.md')))
-        .map(e => e.name);
-      if (names.length > 0) found.push(`${proj.name}:${names.join(',')}`);
+  const visit = (dir, depth) => {
+    if (depth > 2) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+      const full = path.join(dir, entry.name);
+      const skillsDir = path.join(full, '.agent', 'skills');
+      if (fs.existsSync(skillsDir)) {
+        const names = fs.readdirSync(skillsDir, { withFileTypes: true })
+          .filter(e => e.isDirectory() && fs.existsSync(path.join(skillsDir, e.name, 'SKILL.md')))
+          .map(e => e.name)
+          .sort();
+        if (names.length > 0) {
+          const label = path.relative(projectsRoot, full).replace(/\\/g, '/');
+          found.push({ label, names });
+        }
+      } else if (depth < 2) {
+        visit(full, depth + 1);
+      }
     }
+  };
+  try {
+    visit(projectsRoot, 1);
   } catch { /* ignore unreadable project directories */ }
-  return found.sort();
+  return found.sort((a, b) => a.label.localeCompare(b.label));
 }
 
 function formatSlice(items, maxShow) {
+  if (maxShow <= 0) return '';
   if (items.length <= maxShow) return items.join(',');
   return `${items.slice(0, maxShow).join(',')}+${items.length - maxShow}`;
+}
+
+function formatProjectItem(proj, maxSkills) {
+  if (maxSkills <= 0) return `${proj.label}(${proj.names.length})`;
+  return `${proj.label}:${formatSlice(proj.names, maxSkills)}`;
+}
+
+function renderSection(sec) {
+  if (sec.kind === 'projects') {
+    if (sec.maxShow <= 0) return `Projects(${sec.items.length})`;
+    const shown = sec.items.slice(0, sec.maxShow).map(p => formatProjectItem(p, sec.maxSkills));
+    const rem = sec.items.length - shown.length;
+    return `Projects(${sec.items.length}): ${shown.join(',')}${rem > 0 ? `+${rem}` : ''}`;
+  }
+  const sliced = formatSlice(sec.items, sec.maxShow);
+  return sliced ? `${sec.prefix} (${sliced})` : sec.prefix;
+}
+
+function buildCompactSummary(sections, maxLen) {
+  const renderAll = () => sections.map(renderSection).join(' | ');
+  let summary = renderAll();
+  while (summary.length > maxLen) {
+    let bestIdx = -1;
+    let bestLen = -1;
+    for (let i = 0; i < sections.length; i++) {
+      const sec = sections[i];
+      const canShrink = sec.kind === 'projects'
+        ? (sec.maxSkills > 0 || sec.maxShow > 0)
+        : sec.maxShow > 0;
+      if (!canShrink) continue;
+      const len = renderSection(sec).length;
+      if (len > bestLen) {
+        bestLen = len;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx < 0) break;
+    const target = sections[bestIdx];
+    if (target.kind === 'projects' && target.maxSkills > 0) target.maxSkills--;
+    else target.maxShow--;
+    summary = renderAll();
+  }
+  return summary;
 }
 
 let raw = '';
@@ -88,7 +144,8 @@ process.stdin.on('end', () => {
     const payload = raw.trim() ? JSON.parse(raw) : {};
     const invNum = Number(payload.invocationNum ?? 0);
     const userPrompt = String(payload.lastUserInput || payload.prompt || '');
-    if (invNum !== 0 || /^\s*ROLE\s*:/im.test(userPrompt)) {
+    const studioRole = String(process.env.STUDIO_ROLE || '').trim();
+    if (invNum !== 0 || Boolean(studioRole) || /(?:^|\n|\bcontent=)\s*ROLE\s*:/i.test(userPrompt)) {
       return respond({});
     }
 
@@ -99,17 +156,20 @@ process.stdin.on('end', () => {
     const labSkills = scanLabSkills(path.join(ws, 'Artist-lab', 'skills-lab'));
     const projSkills = scanProjectSkills(path.join(ws, 'Projects'));
 
-    const parts = [
-      `General(${general.length}): .agent/skills/general/README.md (${formatSlice(general, 3)})`,
-      `Roles(${roles.length}): .agent/skills/roles/README.md (${formatSlice(roles, 4)})`,
-      `Workflows(${workflows.length}): .agent/workflows/ (${formatSlice(workflows, 3)})`
+    const sections = [
+      { kind: 'list', prefix: `General(${general.length}): .agent/skills/general/README.md`, items: general, maxShow: 3 },
+      { kind: 'list', prefix: `Roles(${roles.length}): .agent/skills/roles/README.md`, items: roles, maxShow: 4 },
+      { kind: 'list', prefix: `Workflows(${workflows.length}): .agent/workflows/`, items: workflows, maxShow: 3 }
     ];
-    if (labSkills.length > 0) parts.push(`Lab(${labSkills.length}): Artist-lab/skills-lab/ (${formatSlice(labSkills, 2)})`);
-    if (projSkills.length > 0) parts.push(`Projects(${projSkills.length}): ${formatSlice(projSkills, 2)}`);
+    if (labSkills.length > 0) {
+      sections.push({ kind: 'list', prefix: `Lab(${labSkills.length}): Artist-lab/skills-lab/`, items: labSkills, maxShow: 2 });
+    }
+    if (projSkills.length > 0) {
+      sections.push({ kind: 'projects', items: projSkills, maxShow: Math.min(2, projSkills.length), maxSkills: 2 });
+    }
 
     const suffix = 'Selectively read 1-4 matched skills/workflows and begin reply with: Matched Skills & Workflows: [...]';
-    let summary = parts.join(' | ');
-    if (summary.length > 420) summary = summary.slice(0, 417) + '...';
+    const summary = buildCompactSummary(sections, 420);
     const msg = `[Skill Map] ${summary}. ${suffix}`;
     return respond({
       injectSteps: [{ systemMessage: { systemMessage: msg } }],

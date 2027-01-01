@@ -79,7 +79,6 @@ function scanRgbaParts(assetDir) {
   walkRasterCandidates(path.join(assetDir, '2d', 'parts'), candidates, true);
   walkRasterCandidates(path.join(assetDir, 'parts'), candidates, true);
   walkRasterCandidates(path.join(assetDir, 'plates'), candidates, true);
-  walkRasterCandidates(assetDir, candidates, false);
   const validRgba = [];
   const invalid = [];
   for (const file of candidates) {
@@ -237,27 +236,36 @@ function applyMat4Mm(m, pt) {
 
 function collectMeshInstances(doc) {
   const instances = [];
-  if (Array.isArray(doc.scenes) && doc.scenes.length > 0 && Array.isArray(doc.nodes)) {
+  if (Array.isArray(doc.scenes) && doc.scenes.length > 0) {
     const scene = doc.scenes[doc.scene ?? 0];
-    const visit = (idx, parentMat, seen) => {
-      if (seen.has(idx)) return;
-      const node = doc.nodes[idx];
-      if (!node) return;
-      const worldMat = mat4Mul(parentMat, nodeLocalMatrix(node));
-      if (node.mesh !== undefined && doc.meshes?.[node.mesh]) {
-        instances.push({ mesh: doc.meshes[node.mesh], worldMat });
-      }
-      if (Array.isArray(node.children)) {
-        const next = new Set(seen);
-        next.add(idx);
-        for (const child of node.children) visit(child, worldMat, next);
-      }
-    };
-    for (const rootIdx of scene?.nodes || []) visit(rootIdx, mat4Identity(), new Set());
-    if (instances.length > 0) return instances;
+    if (!scene) throw new Error('GLB active scene index is invalid.');
+    if (Array.isArray(doc.nodes)) {
+      const visit = (idx, parentMat, seen) => {
+        if (seen.has(idx)) return;
+        const node = doc.nodes[idx];
+        if (!node) return;
+        const worldMat = mat4Mul(parentMat, nodeLocalMatrix(node));
+        if (node.mesh !== undefined && doc.meshes?.[node.mesh]) {
+          instances.push({ meshIndex: node.mesh, mesh: doc.meshes[node.mesh], worldMat });
+        }
+        if (Array.isArray(node.children)) {
+          const next = new Set(seen);
+          next.add(idx);
+          for (const child of node.children) visit(child, worldMat, next);
+        }
+      };
+      for (const rootIdx of scene.nodes || []) visit(rootIdx, mat4Identity(), new Set());
+    }
+    if (instances.length === 0) {
+      throw new Error('GLB active scene has 0 reachable mesh nodes.');
+    }
+    return instances;
   }
-  for (const mesh of doc.meshes || []) {
-    instances.push({ mesh, worldMat: mat4Identity() });
+  for (let mi = 0; mi < (doc.meshes || []).length; mi++) {
+    instances.push({ meshIndex: mi, mesh: doc.meshes[mi], worldMat: mat4Identity() });
+  }
+  if (instances.length === 0) {
+    throw new Error('GLB contains 0 mesh instances.');
   }
   return instances;
 }
@@ -350,26 +358,186 @@ function analyzeGlbTopology(bytes) {
   };
 }
 
-function checkGlbSurfaceUvAndMaterials(bytes) {
-  const { doc } = readGlb(bytes);
-  const errors = [];
-  const meshes = doc.meshes || [];
-  let triPrims = 0;
-  for (let mi = 0; mi < meshes.length; mi++) {
-    for (let pi = 0; pi < (meshes[mi].primitives || []).length; pi++) {
-      const prim = meshes[mi].primitives[pi];
+function depthAtMm(triangles, x, y) {
+  let low = Infinity;
+  let high = -Infinity;
+  for (let i = 0; i < triangles.length; i += 3) {
+    const a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
+    const bx = b[0] - a[0], by = b[1] - a[1];
+    const cx = c[0] - a[0], cy = c[1] - a[1];
+    const det = bx * cy - by * cx;
+    if (!det) continue;
+    const u = ((x - a[0]) * cy - (y - a[1]) * cx) / det;
+    const v = ((y - a[1]) * bx - (x - a[0]) * by) / det;
+    if (u < -1e-8 || v < -1e-8 || u + v > 1 + 1e-8) continue;
+    const z = a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2]);
+    if (z < low) low = z;
+    if (z > high) high = z;
+  }
+  if (!(high > low)) throw new Error('Missing front or back surface at blade edge.');
+  return high - low;
+}
+
+function checkPartSectionAndEdge(part, bytes) {
+  const glb = readGlb(bytes);
+  const instances = collectMeshInstances(glb.doc);
+  const triangles = [];
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const { mesh, worldMat } of instances) {
+    for (const prim of mesh.primitives || []) {
       if ((prim.mode ?? 4) !== 4) continue;
-      triPrims++;
-      const uvIdx = prim.attributes?.TEXCOORD_0;
-      if (uvIdx === undefined || !doc.accessors?.[uvIdx] || !(doc.accessors[uvIdx].count > 0)) {
-        errors.push(`GLB mesh[${mi}].primitive[${pi}] missing valid TEXCOORD_0 UV attribute.`);
+      if (prim.attributes?.POSITION === undefined) throw new Error('Triangle primitive missing POSITION.');
+      const points = readGlbAccessor(glb, prim.attributes.POSITION, true).map(pt => applyMat4Mm(worldMat, pt));
+      const indices = prim.indices !== undefined
+        ? readGlbAccessor(glb, prim.indices, false)
+        : Array.from({ length: points.length }, (_, i) => i);
+      if (indices.length % 3 !== 0) throw new Error('Incomplete triangle index buffer.');
+      for (const idx of indices) {
+        const pt = points[idx];
+        if (!pt) throw new Error('Triangle index out of range.');
+        if (pt[1] < minY) minY = pt[1];
+        if (pt[1] > maxY) maxY = pt[1];
+        triangles.push(pt);
       }
     }
   }
-  if (triPrims === 0) errors.push('GLB contains 0 triangle primitives.');
+  if (!(maxY > minY)) throw new Error('No longitudinal span on local Y axis.');
+  const samples = part.thickness_profile;
+  if (!Array.isArray(samples) || samples.length < 3 || samples[0]?.position !== 0 || samples.at(-1)?.position !== 1) {
+    throw new Error('thickness_profile needs root (0), interior, and tip (1) samples.');
+  }
+  let prevPos = -1;
+  const depths = [];
+  for (const sample of samples) {
+    const { position, profile } = sample;
+    if (!Number.isFinite(position) || position <= prevPos || position > 1 || !String(profile || '').trim()) {
+      throw new Error('Require ordered section positions and named profiles.');
+    }
+    prevPos = position;
+    const y = position === 1 ? maxY : minY + (maxY - minY) * position;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i < triangles.length; i += 3) {
+      for (let edge = 0; edge < 3; edge++) {
+        const a = triangles[i + edge];
+        const b = triangles[i + (edge + 1) % 3];
+        if (y < Math.min(a[1], b[1]) || y > Math.max(a[1], b[1])) continue;
+        const t = a[1] === b[1] ? 0 : (y - a[1]) / (b[1] - a[1]);
+        const x = a[0] + (b[0] - a[0]) * t;
+        const z = a[2] + (b[2] - a[2]) * t;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+      }
+    }
+    if (!Number.isFinite(minX)) throw new Error(`No geometry at section position ${position}.`);
+    const actual = { width_mm: maxX - minX, thickness_mm: maxZ - minZ };
+    const endpoint = position === 0 || position === 1;
+    for (const key of ['width_mm', 'thickness_mm']) {
+      if (!Number.isFinite(sample[key]) || sample[key] < 0 || (!endpoint && !(sample[key] > 0 && actual[key] > 0)) ||
+        Math.abs(sample[key] - actual[key]) > Math.max(0.05, actual[key] * 0.02)) {
+        throw new Error(`${key} at ${position} measured ${actual[key].toFixed(3)}, declared ${sample[key]}`);
+      }
+    }
+    if (position > 0 && position < 1 && part.edge !== undefined) {
+      if (!['left', 'right', 'both'].includes(part.edge)) throw new Error('edge must be left, right, or both.');
+      const limit = part.edge_max_ratio ?? 0.5;
+      if (!Number.isFinite(limit) || limit <= 0 || limit >= 1 || (limit !== 0.5 && !String(part.edge_ratio_reason || '').trim())) {
+        throw new Error('Invalid edge_max_ratio or missing edge_ratio_reason.');
+      }
+      for (const side of part.edge === 'both' ? ['left', 'right'] : [part.edge]) {
+        const fraction = side === 'left' ? 0.05 : 0.95;
+        const depth = depthAtMm(triangles, minX + fraction * actual.width_mm, y);
+        const ratio = depth / actual.thickness_mm;
+        if (ratio > limit + 1e-6) {
+          throw new Error(`${side} edge ratio ${ratio.toFixed(3)} exceeds ${limit} at ${position}`);
+        }
+      }
+    }
+    depths.push(actual.thickness_mm);
+  }
+  const maxDepth = Math.max(...depths);
+  if (maxDepth - Math.min(...depths) <= maxDepth * 0.02 && !String(part.constant_section_reason || '').trim()) {
+    throw new Error('Uniform thickness requires constant_section_reason.');
+  }
+}
+
+function validateUvAccessor(glb, uvIdx, posCount) {
+  const { doc, bin } = glb;
+  const spec = doc.accessors?.[uvIdx];
+  if (!spec) return `missing accessor ${uvIdx}`;
+  if (spec.type !== 'VEC2') return `expected VEC2, got ${spec.type || 'unknown'}`;
+  const compSize = ({ 5126: 4, 5121: 1, 5123: 2 })[spec.componentType];
+  if (!compSize) return `invalid componentType ${spec.componentType}`;
+  if (!Number.isSafeInteger(spec.count) || spec.count <= 0) return `invalid count ${spec.count}`;
+  if (posCount !== null && spec.count !== posCount) {
+    return `count ${spec.count} does not match POSITION count ${posCount}`;
+  }
+  const view = doc.bufferViews?.[spec.bufferView];
+  if (!view) return `missing bufferView ${spec.bufferView}`;
+  const buf = doc.buffers?.[view.buffer];
+  if (!buf) return `missing buffer ${view.buffer}`;
+  const width = compSize * 2;
+  const stride = view.byteStride ?? width;
+  const base = view.byteOffset ?? 0;
+  const offset = spec.byteOffset ?? 0;
+  const end = offset + (spec.count - 1) * stride + width;
+  if (![stride, base, offset, view.byteLength, buf.byteLength].every(Number.isSafeInteger) ||
+    base < 0 || offset < 0 || stride < width ||
+    end > view.byteLength || base + view.byteLength > buf.byteLength) {
+    return 'accessor bounds outside bufferView/buffer';
+  }
+  if (view.buffer === 0 && !buf.uri && (!bin || base + view.byteLength > bin.length)) {
+    return 'accessor bounds exceed GLB binary chunk';
+  }
+  return null;
+}
+
+function checkGlbSurfaceUvAndMaterials(bytes) {
+  const glb = readGlb(bytes);
+  const { doc } = glb;
+  const instances = collectMeshInstances(doc);
+  const errors = [];
   const matCount = Array.isArray(doc.materials) ? doc.materials.length : 0;
+  const seenMeshes = new Set();
+  let triPrims = 0;
+  for (const { meshIndex, mesh } of instances) {
+    if (seenMeshes.has(meshIndex)) continue;
+    seenMeshes.add(meshIndex);
+    for (let pi = 0; pi < (mesh.primitives || []).length; pi++) {
+      const prim = mesh.primitives[pi];
+      if ((prim.mode ?? 4) !== 4) continue;
+      triPrims++;
+      const posSpec = doc.accessors?.[prim.attributes?.POSITION];
+      const posCount = (posSpec?.type === 'VEC3' && Number.isSafeInteger(posSpec.count) && posSpec.count > 0) ? posSpec.count : null;
+      if (posCount === null) {
+        errors.push(`GLB mesh[${meshIndex}].primitive[${pi}] missing valid VEC3 POSITION accessor.`);
+      }
+      const uvIdx = prim.attributes?.TEXCOORD_0;
+      if (uvIdx === undefined) {
+        errors.push(`GLB mesh[${meshIndex}].primitive[${pi}] missing TEXCOORD_0 UV attribute.`);
+      } else {
+        const uvErr = validateUvAccessor(glb, uvIdx, posCount);
+        if (uvErr) errors.push(`GLB mesh[${meshIndex}].primitive[${pi}] invalid TEXCOORD_0 (${uvErr}).`);
+      }
+      if (!Number.isInteger(prim.material) || prim.material < 0 || prim.material >= matCount) {
+        errors.push(`GLB mesh[${meshIndex}].primitive[${pi}] missing valid material index (got ${prim.material}, materials=${matCount}).`);
+      }
+    }
+  }
+  if (triPrims === 0) errors.push('GLB active scene contains 0 triangle primitives.');
   if (matCount < 1) errors.push('GLB must define at least 1 material (doc.materials.length >= 1).');
   return { errors, triPrims, materials: matCount };
+}
+
+function isValidReopenReport(data) {
+  if (!data || typeof data !== 'object') return false;
+  const tris = Number(data.tris);
+  if (!(tris > 0)) return false;
+  if (data.ok === true && data.materials_ok !== false) return true;
+  if (data.ok === false || data.materials_ok === false || data.mesh_budget_ok === false) return false;
+  return Number.isInteger(data.non_manifold_edges) && data.non_manifold_edges === 0 && Number(data.material_count) > 0;
 }
 
 function readJsonReport(assetDir, rawPath, label) {
@@ -481,6 +649,46 @@ if (command === 'prune-qc') {
       errors: ['Refused: G4 prune-qc requires explicit --approved flag after Director approval.']
     }, 2, asJson);
   }
+  const existingReceipt = readStepGateReceipt(workspace, assetDir);
+  const g4Blockers = [];
+  if (!existingReceipt) {
+    g4Blockers.push('No step-gate receipt found; at least one of G1..G3 must PASS before G4 prune-qc.');
+  } else {
+    if (existingReceipt.status === 'ITERATING') {
+      g4Blockers.push('Receipt status is ITERATING; resolve active gate failures before G4 prune-qc.');
+    }
+    if (existingReceipt.gates?.G0?.status === 'BLOCKED_NEEDS_SPLITTING' || existingReceipt.status === 'BLOCKED_NEEDS_SPLITTING') {
+      g4Blockers.push('G0 status is BLOCKED_NEEDS_SPLITTING; cannot run G4 prune-qc.');
+    }
+    for (const [gKey, gVal] of Object.entries(existingReceipt.gates || {})) {
+      if (gVal?.status === 'ITERATING' || gVal?.status === 'BLOCKED_NEEDS_SPLITTING') {
+        g4Blockers.push(`Gate ${gKey} status is ${gVal.status}; cannot run G4 prune-qc.`);
+      }
+    }
+    for (const [pName, pGates] of Object.entries(existingReceipt.pieces || {})) {
+      for (const [gKey, gVal] of Object.entries(pGates || {})) {
+        if (gVal?.status === 'ITERATING' || gVal?.status === 'BLOCKED_NEEDS_SPLITTING') {
+          g4Blockers.push(`Piece '${pName}' gate ${gKey} status is ${gVal.status}; cannot run G4 prune-qc.`);
+        }
+      }
+    }
+    const hasPassedWorkGate = ['G1', 'G2', 'G3'].some(k => existingReceipt.gates?.[k]?.status === 'PASS') ||
+      Object.values(existingReceipt.pieces || {}).some(p => ['G1', 'G2', 'G3'].some(k => p?.[k]?.status === 'PASS'));
+    if (!hasPassedWorkGate) {
+      g4Blockers.push('Zero G1..G3 gates have passed; cannot run G4 prune-qc.');
+    }
+  }
+  if (g4Blockers.length > 0) {
+    outputAndExit({
+      ok: false,
+      command: 'prune-qc',
+      gate: 'G4',
+      status: 'BLOCKED',
+      assetDir,
+      receiptPath,
+      errors: g4Blockers
+    }, 1, asJson);
+  }
   const qcDir = path.join(assetDir, 'qc_evidence');
   const targets = [];
   const collectFiles = dir => {
@@ -514,7 +722,7 @@ if (command === 'prune-qc') {
   const { receipt } = loadOrInitReceipt(workspace, assetDir, '');
   receipt.gates.G4 = { status: 'PASS', prunedCount: targets.length, ts };
   receipt.updatedAt = ts;
-  if (receipt.status !== 'BLOCKED_NEEDS_SPLITTING') receipt.status = 'PASS';
+  receipt.status = 'PASS';
   writeReceipt(receiptPath, receipt);
   outputAndExit({
     ok: true,
@@ -604,7 +812,7 @@ if (gate === 'G0') {
       activePiece: piece,
       rgbaPartsFound: 0,
       receiptPath,
-      errors: [`No valid RGBA sub-material parts found under ${assetDir}. STOP and propose ComfyUI or image-generator splitting before G1.`]
+      errors: [`No valid RGBA sub-material parts found under ${assetDir}. STOP and propose local segmentation/diffusion pipeline or image-generator splitting before G1.`]
     }, 1, asJson);
   }
 
@@ -692,6 +900,37 @@ if (gate === 'G1') {
     }
   }
 
+  if (values.graph) {
+    const graphPath = resolveMaybeRelative(assetDir, values.graph);
+    const graphRead = readJsonReport(assetDir, values.graph, 'graph');
+    if (graphRead.error) {
+      errors.push(graphRead.error);
+    } else {
+      const graphDoc = graphRead.data;
+      const graphDir = path.dirname(graphPath);
+      const parts = Array.isArray(graphDoc?.parts) ? graphDoc.parts : [];
+      const matchingPart = parts.find(p => p?.part_id === piece) ||
+        parts.find(p => p?.source && path.resolve(graphDir, p.source) === targetPath);
+      if (!matchingPart) {
+        errors.push(`G1 --graph: part '${piece}' not found in ${values.graph}.`);
+      } else if (mode === '3d') {
+        try {
+          checkPartSectionAndEdge(matchingPart, targetBytes);
+        } catch (err) {
+          errors.push(`G1 --graph (${matchingPart.part_id}): ${err.message}`);
+        }
+      }
+      const allSourcesExist = parts.length >= 2 && parts.every(p => p?.source && fs.existsSync(path.resolve(graphDir, p.source)));
+      if (allSourcesExist && matchingPart?.source && path.resolve(graphDir, matchingPart.source) === targetPath) {
+        try {
+          checkAssembly(graphPath, undefined, { inputsOnly: true });
+        } catch (err) {
+          errors.push(`G1 --graph inputs check failed: ${err.message}`);
+        }
+      }
+    }
+  }
+
   const proofCheck = validateProofImages(assetDir, values.proof, mode === '2d' ? 1 : 2);
   errors.push(...proofCheck.errors);
 
@@ -766,6 +1005,15 @@ if (gate === 'G1') {
 }
 
 if (gate === 'G2') {
+  if (receipt.gates?.G0?.status !== 'PASS') {
+    outputAndExit({
+      ok: false,
+      command: 'check',
+      gate: 'G2',
+      status: 'BLOCKED',
+      errors: [`G2 requires gates.G0.status === 'PASS' (current: ${receipt.gates?.G0?.status || 'MISSING'}).`]
+    }, 1, asJson);
+  }
   const piece = String(values.piece || receipt.activePiece || '').trim();
   if (!piece || receipt.pieces?.[piece]?.G1?.status !== 'PASS') {
     outputAndExit({
@@ -865,6 +1113,15 @@ if (gate === 'G2') {
 }
 
 if (gate === 'G3') {
+  if (receipt.gates?.G0?.status !== 'PASS') {
+    outputAndExit({
+      ok: false,
+      command: 'check',
+      gate: 'G3',
+      status: 'BLOCKED',
+      errors: [`G3 requires gates.G0.status === 'PASS' (current: ${receipt.gates?.G0?.status || 'MISSING'}).`]
+    }, 1, asJson);
+  }
   if (receipt.gates?.G2?.status !== 'PASS') {
     outputAndExit({
       ok: false,
@@ -878,7 +1135,9 @@ if (gate === 'G3') {
   let assemblyResult = null;
   const activePiece = String(values.piece || receipt.activePiece || '').trim();
 
-  if (values.graph) {
+  if (!values.graph && !values['single-piece-delivery']) {
+    errors.push('G3 requires either --graph <assembly_graph.json> or --single-piece-delivery.');
+  } else if (values.graph) {
     const graphPath = resolveMaybeRelative(assetDir, values.graph);
     const runtimePath = values.runtime ? resolveMaybeRelative(assetDir, values.runtime) : undefined;
     try {
@@ -893,6 +1152,10 @@ if (gate === 'G3') {
           if (receipt.pieces?.[part.part_id]?.G2?.status !== 'PASS') {
             errors.push(`Assembly part '${part.part_id}' is missing G2 === PASS receipt.`);
           }
+        }
+        if (activePiece && !(graphDoc.parts || []).some(p => p.part_id === activePiece) &&
+          receipt.pieces?.[activePiece]?.G2?.status !== 'PASS') {
+          errors.push(`Active piece '${activePiece}' is missing G2 === PASS receipt.`);
         }
       }
     } catch (err) {
@@ -910,8 +1173,8 @@ if (gate === 'G3') {
     const reopen = readJsonReport(assetDir, values['reopen-report'], 'reopen-report');
     if (reopen.error) {
       errors.push(reopen.error);
-    } else if (!(reopen.data?.ok === true && Number(reopen.data?.tris) > 0 && reopen.data?.materials_ok !== false)) {
-      errors.push('reopen-report failed: require ok === true, tris > 0, and materials_ok !== false.');
+    } else if (!isValidReopenReport(reopen.data)) {
+      errors.push('reopen-report failed: require {ok:true, tris>0, materials_ok!==false} or {tris>0, non_manifold_edges===0, material_count>0}.');
     }
   }
 

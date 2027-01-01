@@ -3,10 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { readStepGateReceipt, resolveWorkspace } from '../tools/lib/studio-gates.mjs';
 
-const SAFE_WORKING_SUBDIR_RE = /\/(?:parts|generators|sculpt|reference_fit|proof|qc_evidence)(?:\/|$)/i;
-const ASSETS_SOURCE_GATE_RE = /(.*\/assets_source\/[^/]+\/[^/]+)\/(?:(?:3d|2d)\/)?(?:assembled|showcase)(?:\/|$)/i;
-const ARTIST_LAB_GATE_RE = /(.*\/Artist-lab\/.+?)\/(?:(?:3d|2d)\/)?(?:assembled|showcase)(?:\/|$)/i;
-const LEGACY_LAB_EXEMPT_RE = /\/Osterra-Artist-Workflow-Lab\/(?:bench_0[1-7][^/]*|_smoke_outputs|_legacy_diagnostics)(?:\/|$)/i;
+const SAFE_WORKING_SUBDIRS = new Set(['parts', 'generators', 'sculpt', 'reference_fit', 'proof', 'qc_evidence']);
+const GATE_SEG_RE = /^(?:assembled|showcase)$/i;
+const LAB_EXEMPT_SEG_RE = /^_(?:smoke_outputs|legacy_diagnostics)$/i;
+const LAB_EXEMPT_MARKERS = ['.step-gate-exempt', 'run_lab_selftest.mjs'];
+const RUNTIME_ASSET_RE = /^(.*?)\/(public\/assets|assets|Content)\/([^/]+)\/([^/]+)\/.+$/i;
 const GATE_TOOL_CMD_RE = /^\s*node\s+[^;|&>]*\b(?:step-gate|dept-gate|check-modular-assembly|run_lab_selftest)\.mjs\b[^;|&>]*$/i;
 
 function respond(obj) {
@@ -29,22 +30,62 @@ function extractCommandPaths(cmd) {
       candidates.add(tok.slice(eqIdx + 1).replace(/^["']|["']$/g, ''));
     }
   }
-  return [...candidates].filter(c => /(?:assembled|showcase)/i.test(c));
+  return [...candidates].filter(c => /(?:assembled|showcase|(?:^|[\\/])(?:assets|Content)[\\/])/i.test(c));
 }
 
-function findGatedAssetDir(normPath) {
-  const mSource = normPath.match(ASSETS_SOURCE_GATE_RE);
-  if (mSource) {
-    const relAfterSource = normPath.slice(mSource[1].length);
-    if (SAFE_WORKING_SUBDIR_RE.test(relAfterSource)) return null;
-    return { assetDir: mSource[1], isUnderAssetsSource: true };
+function hasLabExemptAncestor(labRoot, assetDir, relSegments) {
+  if (relSegments.some(seg => LAB_EXEMPT_SEG_RE.test(seg))) return true;
+  const resolvedRoot = path.resolve(labRoot);
+  let cur = path.resolve(assetDir);
+  while (true) {
+    const rel = path.relative(resolvedRoot, cur);
+    if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) break;
+    for (const marker of LAB_EXEMPT_MARKERS) {
+      if (fs.existsSync(path.join(cur, marker))) return true;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
   }
-  const mLab = normPath.match(ARTIST_LAB_GATE_RE);
-  if (mLab) {
-    const labMarker = normPath.toLowerCase().indexOf('/artist-lab/');
-    const relAfterLab = labMarker >= 0 ? normPath.slice(labMarker + '/artist-lab'.length) : normPath;
-    if (SAFE_WORKING_SUBDIR_RE.test(relAfterLab)) return null;
-    return { assetDir: mLab[1], isUnderAssetsSource: false };
+  return false;
+}
+
+function findGatedAssetTarget(normPath) {
+  const srcMatch = normPath.match(/^(.*\/assets_source\/[^/]+\/[^/]+)\/(.+)$/i);
+  if (srcMatch) {
+    const assetDir = srcMatch[1];
+    const relSegs = srcMatch[2].split('/').filter(Boolean);
+    const gateIdx = relSegs.findIndex(seg => GATE_SEG_RE.test(seg));
+    if (gateIdx < 0) return null;
+    if (relSegs.slice(0, gateIdx).some(seg => SAFE_WORKING_SUBDIRS.has(seg.toLowerCase()))) return null;
+    return { kind: 'assets_source', assetDir };
+  }
+
+  const labMatch = normPath.match(/^(.*\/Artist-lab)\/(.+)$/i);
+  if (labMatch) {
+    const labRoot = labMatch[1];
+    const relSegs = labMatch[2].split('/').filter(Boolean);
+    const gateIdx = relSegs.findIndex(seg => GATE_SEG_RE.test(seg));
+    if (gateIdx < 1) return null;
+    const prefixSegs = relSegs.slice(0, gateIdx);
+    if (prefixSegs.some(seg => SAFE_WORKING_SUBDIRS.has(seg.toLowerCase()))) return null;
+    const assetEndIdx = (gateIdx >= 2 && /^(?:2d|3d)$/i.test(relSegs[gateIdx - 1])) ? gateIdx - 1 : gateIdx;
+    const assetDir = `${labRoot}/${relSegs.slice(0, assetEndIdx).join('/')}`;
+    return { kind: 'artist_lab', labRoot, assetDir, prefixSegs };
+  }
+
+  if (/\/(?:assets_source|node_modules|dist|\.git)\//i.test(normPath)) return null;
+  const rtMatch = normPath.match(RUNTIME_ASSET_RE);
+  if (rtMatch) {
+    const root = rtMatch[1] || '';
+    const runtimeBase = rtMatch[2];
+    const category = rtMatch[3];
+    const id = rtMatch[4];
+    return {
+      kind: 'runtime_export',
+      assetDir: `${root}/assets_source/${category}/${id}`,
+      fallbackDir: `${root}/${runtimeBase}/${category}/${id}`
+    };
   }
   return null;
 }
@@ -78,27 +119,25 @@ process.stdin.on('end', () => {
     for (const candidate of targets) {
       const absPath = path.resolve(cwd, candidate);
       const normPath = absPath.replace(/\\/g, '/');
-      const match = findGatedAssetDir(normPath);
+      const match = findGatedAssetTarget(normPath);
       if (!match) continue;
 
-      const receipt = readStepGateReceipt(workspace, match.assetDir);
-      if (LEGACY_LAB_EXEMPT_RE.test(normPath) && !receipt) {
-        continue;
+      let receipt = readStepGateReceipt(workspace, match.assetDir);
+      if (!receipt && match.fallbackDir) {
+        receipt = readStepGateReceipt(workspace, match.fallbackDir);
       }
 
-      const isActive = Boolean(receipt) ||
-        match.isUnderAssetsSource ||
-        fs.existsSync(path.join(match.assetDir, 'assembly_graph.json')) ||
-        fs.existsSync(path.join(match.assetDir, 'qc_evidence'));
-
-      if (!isActive) continue;
+      if (match.kind === 'artist_lab' && !receipt && hasLabExemptAncestor(match.labRoot, match.assetDir, match.prefixSegs)) {
+        continue;
+      }
 
       const g0 = receipt?.gates?.G0?.status || 'MISSING';
       const g1 = receipt?.gates?.G1?.status || 'MISSING';
       if (g0 !== 'PASS' || g1 !== 'PASS') {
+        const scope = match.kind === 'runtime_export' ? 'runtime export' : 'assembled/ or showcase/';
         return respond({
           decision: 'deny',
-          reason: `Art Step Guard: blocked write/export into assembled/ or showcase/ for '${match.assetDir}' until step-gate.mjs G0 and G1 both PASS (current G0=${g0}, G1=${g1}).`
+          reason: `Art Step Guard: blocked ${scope} write for '${match.assetDir}' until step-gate.mjs G0 and G1 both PASS (current G0=${g0}, G1=${g1}).`
         });
       }
     }

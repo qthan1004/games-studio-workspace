@@ -218,12 +218,25 @@ export function decodeImageDimensions(bytes, filePath) {
   throw new Error(`Unsupported image format: ${name}`);
 }
 
-function foldVietnamese(text) {
-  return String(text || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd')
-    .replace(/Đ/g, 'D');
+const VERDICT_LINE_RE = /^(?:(?:#{1,6}|\d+\.|[-*+])\s*)?[*_`]*\s*(?:kết\s+luận|ket\s+luan)\s*[*_`]*\s*[:\-–—]\s*[*_`]*\s*(.+)$/iu;
+const REASON_FIELD_RE = /^(?:(?:#{1,6}|\d+\.|[-*+])\s*)?[*_`]*\s*(?:vì\s+sao|vi\s+sao|lý\s+do|ly\s+do)[^:\-–—\r\n]{0,24}[:\-–—]\s*(.*)$/iu;
+const NEXT_FIELD_RE = /^(?:(?:#{1,6}|\d+\.|[-*+])\s*)?[*_`]*\s*(?:(?:prompt\s*\/\s*)?(?:giải\s+pháp|giai\s+phap|solution)\s+delta|prompt\s+delta|delta|bước\s+tiếp(?:\s+theo)?|buoc\s+tiep(?:\s+theo)?|hành\s+động|hanh\s+dong|chỉnh\s+sửa|chinh\s+sua|cần\s+chỉnh|can\s+chinh)\s*[*_`]*\s*[:\-–—]\s*(.*)$/iu;
+const WAIT_APPROVAL_RE = /^(?:(?:#{1,6}|\d+\.|[-*+])\s*)?[*_`]*\s*(?:chờ\s+duyệt|cho\s+duyet)(?![\p{L}\p{N}_])/iu;
+
+function isQcFieldHeader(line) {
+  return VERDICT_LINE_RE.test(line) || REASON_FIELD_RE.test(line) || NEXT_FIELD_RE.test(line) || WAIT_APPROVAL_RE.test(line);
+}
+
+function parseQcVerdict(nfcLine, rawRhs) {
+  const rhs = rawRhs.replace(/[*`[\]]+/g, '').trim();
+  if (!rhs) return null;
+  if (/^(?:cần\s+chỉnh|can\s+chinh)(?![\p{L}\p{N}_])/iu.test(rhs)) return 'NEEDS_REVISION';
+  if (/^sai(?![\p{L}\p{N}_])/iu.test(rhs)) return 'FAIL';
+  if (/^(?:không|khong|chưa|chua|not)(?![\p{L}\p{N}_])/iu.test(rhs)) return null;
+  if (/^đúng(?![\p{L}\p{N}_])/iu.test(rhs)) return 'PASS';
+  const isUnaccentedLine = !/[\u00C0-\u024F\u1E00-\u1EFF]/u.test(nfcLine);
+  if (isUnaccentedLine && /^DUNG(?:\s*$|(?=\s*[(\[,;:.—–-]))/u.test(rhs)) return 'PASS';
+  return null;
 }
 
 export function validateQcPair(qcInputPath) {
@@ -273,46 +286,56 @@ export function validateQcPair(qcInputPath) {
     errors.push(`QC markdown file missing: ${mdPath}`);
   } else {
     const rawMd = fs.readFileSync(mdPath, 'utf8').replace(/^\uFEFF/, '');
-    const nonEmpty = rawMd.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    const nonEmpty = rawMd.split(/\r?\n/).map(l => l.trim().normalize('NFC')).filter(Boolean);
     lineCount = nonEmpty.length;
     if (lineCount < 5 || lineCount > 10) {
       errors.push(`QC markdown must contain 5-10 non-empty lines (found ${lineCount}).`);
     }
 
     let verdictLineIdx = -1;
-    let hasReason = false;
-    let hasNext = false;
+    let reasonLineIdx = -1;
+    let nextLineIdx = -1;
     for (let i = 0; i < nonEmpty.length; i++) {
-      const folded = foldVietnamese(nonEmpty[i]);
-      const vMatch = folded.match(/\bket\s+luan\b\s*\*{0,2}\s*[:\-–—]\s*(.+)$/i);
-      if (vMatch && verdict === null) {
-        verdictLineIdx = i;
-        const rhs = vMatch[1].replace(/[*`[\]]+/g, '').trim().toUpperCase();
-        const lead = rhs.match(/^(CAN\s+CHINH|SAI|DUNG)\b/);
-        const token = lead ? lead[1] : (rhs.match(/\b(CAN\s+CHINH|SAI|DUNG)\b/)?.[1] || '');
-        if (/^CAN\s+CHINH$/.test(token)) verdict = 'NEEDS_REVISION';
-        else if (token === 'SAI') verdict = 'FAIL';
-        else if (token === 'DUNG') verdict = 'PASS';
+      const line = nonEmpty[i];
+      const vMatch = line.match(VERDICT_LINE_RE);
+      if (vMatch) {
+        if (verdictLineIdx < 0) {
+          verdictLineIdx = i;
+          verdict = parseQcVerdict(line, vMatch[1]);
+        }
         continue;
       }
-      if (/\b(vi\s+sao|ly\s+do)\b/i.test(folded)) {
-        const afterSep = folded.split(/[:\-–—]/).slice(1).join(':').trim();
-        if (afterSep.length > 0 || i + 1 < nonEmpty.length) hasReason = true;
+      const rMatch = line.match(REASON_FIELD_RE);
+      if (rMatch) {
+        const val = rMatch[1].replace(/[*_`]+/g, '').trim();
+        const hasNextBody = i + 1 < nonEmpty.length && !isQcFieldHeader(nonEmpty[i + 1]);
+        if (reasonLineIdx < 0 && (val.length > 0 || hasNextBody)) {
+          reasonLineIdx = i;
+        }
+        continue;
       }
-      if (/\b(delta|prompt|buoc\s+tiep|chinh|cho\s+duyet)\b/i.test(folded)) {
-        const afterSep = folded.split(/[:\-–—]/).slice(1).join(':').trim();
-        if (afterSep.length > 0 || /\bcho\s+duyet\b/i.test(folded) || i + 1 < nonEmpty.length) hasNext = true;
+      const nMatch = line.match(NEXT_FIELD_RE);
+      if (nMatch) {
+        const val = nMatch[1].replace(/[*_`]+/g, '').trim();
+        const hasNextBody = i + 1 < nonEmpty.length && !isQcFieldHeader(nonEmpty[i + 1]);
+        if (nextLineIdx < 0 && (val.length > 0 || hasNextBody)) {
+          nextLineIdx = i;
+        }
+        continue;
+      }
+      if (WAIT_APPROVAL_RE.test(line) && nextLineIdx < 0) {
+        nextLineIdx = i;
       }
     }
 
     if (verdictLineIdx < 0 || !verdict) {
       errors.push('QC markdown missing valid verdict field (Kết luận: ĐÚNG | SAI | CẦN CHỈNH).');
     }
-    if (!hasReason) {
+    if (reasonLineIdx < 0) {
       errors.push('QC markdown missing reason field (Vì sao / Lý do).');
     }
-    if (!hasNext) {
-      errors.push('QC markdown missing next/delta field (Delta / Prompt / Bước tiếp / Chỉnh / CHỜ DUYỆT).');
+    if (nextLineIdx < 0) {
+      errors.push('QC markdown missing next/delta field (Prompt/Solution Delta / Bước tiếp / Hành động / Chỉnh sửa / CHỜ DUYỆT).');
     }
   }
 

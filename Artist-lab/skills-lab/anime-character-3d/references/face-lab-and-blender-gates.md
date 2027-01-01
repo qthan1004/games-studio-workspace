@@ -130,14 +130,18 @@ node .agent/tools/step-gate.mjs check --workflow hair-npr --gate G2 --asset-dir 
 
 ## 6. `L4` — Fresh GLB Reopen, Blind A/B, Non-Regression & Approval (`G3 -> G4`)
 
-1. **Fresh Headless Blender `.glb` Reopen (`bench_03` + `bench_05`):** Never trust exporter logs alone. Reopen the exported `.glb` in a fresh factory-startup Blender process and verify material colors, reported `tris`, custom normals, and semantic custom properties (`verify_glb_props.py`):
+1. **Fresh Headless Blender `.glb` Reopen (`bench_03` + `bench_05`):** Never trust exporter logs alone. Reopen the exported `.glb` in a fresh factory-startup Blender process to write full mesh/topology metrics (`proof/reopen_audit.json`), verify material colors, reported `tris`, custom normals, and semantic custom properties (`verify_glb_props.py`), then emit schema-valid `proof/reopen_report.json`:
    ```powershell
-   "<BLENDER_EXE>" --background --factory-startup --python Artist-lab/Osterra-Artist-Workflow-Lab/bench_03_quad_audit_and_hard_blockout/audit_game_mesh.py -- --input <lab_asset_dir>/assembled/head_full.glb --out-json <lab_asset_dir>/proof/reopen_report.json --budget-mode report
+   # 1a. Reopen exported GLB in fresh factory-startup Blender and write full audit JSON
+   "<BLENDER_EXE>" --background --factory-startup --python Artist-lab/Osterra-Artist-Workflow-Lab/bench_03_quad_audit_and_hard_blockout/audit_game_mesh.py -- --input <lab_asset_dir>/assembled/head_full.glb --out-json <lab_asset_dir>/proof/reopen_audit.json --budget-mode report
+
+   # 1b. Emit schema-valid proof/reopen_report.json (checks tris > 0, non_manifold_edges === 0, material_count >= 1 & valid GLB material colors)
+   node -e "const fs=require('fs'),a=JSON.parse(fs.readFileSync('<lab_asset_dir>/proof/reopen_audit.json','utf8')),b=fs.readFileSync('<lab_asset_dir>/assembled/head_full.glb'),g=(b.length>=20&&b.toString('ascii',0,4)==='glTF'&&b.readUInt32LE(16)===0x4E4F534A)?JSON.parse(b.subarray(20,20+b.readUInt32LE(12)).toString('utf8')):{},mats=g.materials||[],colorsOk=mats.length>=1&&mats.every(m=>{const p=m.pbrMetallicRoughness,c=p?.baseColorFactor;return Boolean((p&&(c===undefined||(Array.isArray(c)&&c.length===4&&c.every(n=>Number.isFinite(n)&&n>=0&&n<=1))))||m.emissiveFactor||m.emissiveTexture);}),materials_ok=a.material_count>=1&&colorsOk,ok=a.tris>0&&a.non_manifold_edges===0&&materials_ok;fs.writeFileSync('<lab_asset_dir>/proof/reopen_report.json',JSON.stringify({ok,tris:a.tris,materials_ok},null,2)+'\n');process.exitCode=ok?0:1;"
    ```
-   Ensure the reopen JSON reports `"ok": true`, `"tris" > 0`, and `"materials_ok": true` (or produce the compact summary JSON matching `step-gate.mjs` G3 schema).
+   Confirm visually in the reopened Blender render that material colors match the approved lookdev before advancing; `proof/reopen_report.json` must emit `{ "ok": true, "tris": <audit.tris>, "materials_ok": <audit.material_count >= 1> }` with `non_manifold_edges === 0` and material color checks passing.
 2. **Non-Regression & Blind Order-Swapped A/B (`bench_01`):**
    ```powershell
-   python Artist-lab/Osterra-Artist-Workflow-Lab/bench_01_lookdev_loop/compare_lookdev.py nonregress --parent <prev_audit.json> --candidate <lab_asset_dir>/proof/reopen_report.json --out-json <lab_asset_dir>/proof/nonregress.json
+   python Artist-lab/Osterra-Artist-Workflow-Lab/bench_01_lookdev_loop/compare_lookdev.py nonregress --parent <prev_audit.json> --candidate <lab_asset_dir>/proof/reopen_audit.json --out-json <lab_asset_dir>/proof/nonregress.json
    python Artist-lab/Osterra-Artist-Workflow-Lab/bench_01_lookdev_loop/compare_lookdev.py blindpairs --a <prev_angles_dir> --b <lab_asset_dir>/proof/angles --out <lab_asset_dir>/proof/blind_ab
    ```
    Always judge with the character reference sheet side by side: beating a weak previous build while missing character likeness is still a **FAIL**.
@@ -145,7 +149,7 @@ node .agent/tools/step-gate.mjs check --workflow hair-npr --gate G2 --asset-dir 
    ```powershell
    node .agent/tools/step-gate.mjs check --workflow character-fit --gate G3 --asset-dir <lab_asset_dir> --piece head_bare --single-piece-delivery --reopen-report proof/reopen_report.json --nonregress-report proof/nonregress.json --blind-report proof/blind_result.json --qc-pair qc_evidence/head_g3.md --json
    ```
-   *(For multi-part assemblies, pass `--graph assembly_graph.json --runtime assembled/<asset>.glb` instead of `--single-piece-delivery`.)*
+   *(Passes canonical `--reopen-report proof/reopen_report.json`; `step-gate.mjs` also accepts the standard `audit_game_mesh.py` audit schema (`tris > 0`, `non_manifold_edges === 0`, `material_count > 0`) directly. For multi-part assemblies, pass `--graph assembly_graph.json --runtime assembled/<asset>.glb` instead of `--single-piece-delivery`.)*
 4. **Director Approval & `G4` QC Prune:** Immediately after the Director approves the asset, remove all temporary `qc_evidence/` files so `0` QC scratch artifacts leak into runtime or committed deliverables:
    ```powershell
    node .agent/tools/step-gate.mjs prune-qc --asset-dir <lab_asset_dir> --approved --dry-run --json

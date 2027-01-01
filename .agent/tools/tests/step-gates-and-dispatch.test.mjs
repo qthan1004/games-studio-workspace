@@ -105,19 +105,38 @@ function packGlb(doc, bin) {
   return Buffer.concat([header, jsonBuf, binHdr, padBin]);
 }
 
-function makeSolidGlb({ depth = 10, tip = 2, withUv = false, withMat = false, dropLastTri = false, flatZ = false, degenerate = false, addTBranch = false } = {}) {
+function makeSolidGlb({
+  depth = 10,
+  tip = 2,
+  withUv = false,
+  withMat = false,
+  assignMat = true,
+  uvType = 'VEC2',
+  uvCountDelta = 0,
+  uvOutOfBounds = false,
+  emptyScene = false,
+  diamondSection = false,
+  dropLastTri = false,
+  flatZ = false,
+  degenerate = false,
+  addTBranch = false
+} = {}) {
   const positions = [];
   const uvs = [];
-  const contour = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+  const contour = diamondSection
+    ? [[-1, 0], [0, -1], [1, 0], [0, 1]]
+    : [[-1, -1], [1, -1], [1, 1], [-1, 1]];
   for (const [y, thickness] of [[0, depth], [1, tip]]) {
     for (const [x, z] of contour) {
       positions.push(x * 0.01, y, flatZ ? 0 : (z * thickness) / 2000);
       uvs.push(x > 0 ? 1 : 0, y);
+      if (uvType === 'VEC3') uvs.push(0);
     }
   }
   if (addTBranch) {
     positions.push(0.02, 0.5, 0.005);
     uvs.push(0.5, 0.5);
+    if (uvType === 'VEC3') uvs.push(0);
   }
   const indices = [0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6];
   for (let i = 0; i < 4; i++) {
@@ -137,8 +156,10 @@ function makeSolidGlb({ depth = 10, tip = 2, withUv = false, withMat = false, dr
   const attributes = { POSITION: 0 };
   let offset = posBuf.length;
   if (withUv) {
-    bufferViews.push({ buffer: 0, byteOffset: offset, byteLength: uvBuf.length });
-    accessors.push({ bufferView: bufferViews.length - 1, type: 'VEC2', componentType: 5126, count: uvs.length / 2 });
+    const compPerUv = uvType === 'VEC3' ? 3 : 2;
+    const uvCount = Math.max(1, (uvs.length / compPerUv) + uvCountDelta);
+    bufferViews.push({ buffer: 0, byteOffset: offset, byteLength: uvOutOfBounds ? 4 : uvBuf.length });
+    accessors.push({ bufferView: bufferViews.length - 1, type: uvType, componentType: 5126, count: uvCount });
     attributes.TEXCOORD_0 = accessors.length - 1;
     offset += uvBuf.length;
   }
@@ -148,7 +169,7 @@ function makeSolidGlb({ depth = 10, tip = 2, withUv = false, withMat = false, dr
   const doc = {
     asset: { version: '2.0' },
     scene: 0,
-    scenes: [{ nodes: [0] }],
+    scenes: [{ nodes: emptyScene ? [] : [0] }],
     nodes: [{ mesh: 0 }],
     meshes: [{ primitives: [prim] }],
     bufferViews,
@@ -156,7 +177,7 @@ function makeSolidGlb({ depth = 10, tip = 2, withUv = false, withMat = false, dr
   };
   if (withMat) {
     doc.materials = [{ name: 'NPR_Mat', pbrMetallicRoughness: { baseColorFactor: [0.8, 0.8, 0.8, 1] } }];
-    prim.material = 0;
+    if (assignMat) prim.material = 0;
   }
   return packGlb(doc, bin);
 }
@@ -263,11 +284,79 @@ test('studio-gates: slug stability, image decoders (PNG/WebP/JPEG), and Vietname
       'Kiem tra G1',
       'Kết luận: CẦN CHỈNH',
       'Vì sao: Viền mũi còn hơi gắt.',
-      'Chỉnh: Làm mềm đường sống mũi.',
+      'Chỉnh sửa: Làm mềm đường sống mũi.',
       'Ghi chú: Đổi sang SubD vòng sau.'
     ]
   });
-  assert.equal(validateQcPair(needsRev.mdPath).verdict, 'NEEDS_REVISION');
+  const revRes = validateQcPair(needsRev.mdPath);
+  assert.equal(revRes.ok, true, JSON.stringify(revRes.errors));
+  assert.equal(revRes.verdict, 'NEEDS_REVISION');
+
+  // R1-02: reject Vietnamese negation prefixes, diacritic collisions, bare chinh, and merged lines.
+  for (const [stem, verdictLine] of [
+    ['neg_khong', 'Kết luận: KHÔNG ĐÚNG'],
+    ['neg_chua', 'Kết luận: CHƯA ĐÚNG'],
+    ['neg_khong_ascii', 'Ket luan: KHONG DUNG'],
+    ['neg_chua_ascii', 'Ket luan: CHUA DUNG'],
+    ['neg_not', 'Kết luận: NOT ĐÚNG'],
+    ['col_dung_build', 'Kết luận: dựng khối sơ bộ'],
+    ['col_dung_use', 'Kết luận: dùng tạm mesh này'],
+    ['col_dung_stand', 'Kết luận: đứng dáng ổn'],
+    ['col_lower_ascii', 'Ket luan: dung'],
+    ['col_mixed_accent', 'Kết luận: DUNG'],
+    ['col_dung_sai', 'Ket luan: DUNG SAI']
+  ]) {
+    const bad = writeQcPair(qcDir, stem, { verdictLine });
+    const badRes = validateQcPair(bad.mdPath);
+    assert.equal(badRes.ok, false, `Expected ${stem} (${verdictLine}) to fail`);
+    assert.notEqual(badRes.verdict, 'PASS', `Expected ${stem} not to resolve as PASS`);
+  }
+
+  const asciiPass = writeQcPair(qcDir, 'ascii_pass', {
+    lines: [
+      '# QC ascii_pass',
+      'Ket luan: DUNG (khop ty le)',
+      'Ly do: Khoi kin sach khong loi bien.',
+      'Ghi chu: Da kiem anh da goc.',
+      'Buoc tiep: CHO DUYET sang buoc ke tiep.'
+    ]
+  });
+  assert.equal(validateQcPair(asciiPass.mdPath).ok, true);
+  assert.equal(validateQcPair(asciiPass.mdPath).verdict, 'PASS');
+
+  const mergedReasonAndNext = writeQcPair(qcDir, 'merged_line', {
+    lines: [
+      '# QC merged',
+      'Kết luận: ĐÚNG',
+      'Vì sao: tỷ lệ chính xác, bước tiếp CHỜ DUYỆT.',
+      'Góc chính diện: đạt chuẩn hình chiếu.',
+      'Ghi chú: Đã chụp clay 2 góc.'
+    ]
+  });
+  assert.equal(validateQcPair(mergedReasonAndNext.mdPath).ok, false);
+
+  const bareChinhOnly = writeQcPair(qcDir, 'bare_chinh', {
+    lines: [
+      '# QC bare chinh',
+      'Kết luận: ĐÚNG',
+      'Vì sao: Đường viền sạch.',
+      'Mặt chính diện: Khớp hình chiếu trước.',
+      'Ghi chú: Ảnh clay đủ sáng.'
+    ]
+  });
+  assert.equal(validateQcPair(bareChinhOnly.mdPath).ok, false);
+
+  const standaloneWait = writeQcPair(qcDir, 'wait_approval', {
+    lines: [
+      '# QC wait',
+      'Kết luận: **đúng**',
+      'Lý do: Đạt mọi góc chiếu.',
+      'CHỜ DUYỆT',
+      'Ghi chú: Đã chụp 2 góc.'
+    ]
+  });
+  assert.equal(validateQcPair(standaloneWait.mdPath).ok, true);
+  assert.equal(validateQcPair(standaloneWait.mdPath).verdict, 'PASS');
 
   const noDelta = writeQcPair(qcDir, 'no_delta', {
     lines: [
@@ -308,14 +397,21 @@ test('step-gate: enforces G0 -> G1 (2d/3d/open-sheet/retries) -> G2 -> G3 -> G4 
   assert.equal(res.status, 0);
   assert.equal(JSON.parse(res.stdout).exists, false);
 
-  // 2. G0 blocks when no RGBA parts exist (even if qc_evidence/proof has RGBA).
+  // 2. G0 blocks when no RGBA parts exist (even with root anchor, qc_evidence, or proof RGBA).
+  fs.writeFileSync(path.join(assetDir, '00_face_front_anchor.png'), makePng(64, 64, { alpha: true, fill: 30 }));
   fs.writeFileSync(path.join(assetDir, 'proof', 'p1.png'), makePng(64, 64, { alpha: true, fill: 10 }));
   fs.writeFileSync(path.join(assetDir, 'proof', 'p2.png'), makePng(64, 64, { alpha: true, fill: 20 }));
   res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G0', '--asset-dir', assetDir, '--piece', 'blade', '--json'], { env });
   assert.equal(res.status, 1);
   const g0Blocked = JSON.parse(res.stdout);
   assert.equal(g0Blocked.status, 'BLOCKED_NEEDS_SPLITTING');
-  assert.match(g0Blocked.errors[0], /ComfyUI|image-generator/i);
+  assert.match(g0Blocked.errors[0], /local segmentation\/diffusion pipeline or image-generator/i);
+  assert.equal(g0Blocked.errors[0].toLowerCase().includes('comfy' + 'ui'), false);
+
+  // R1-04(c): G4 prune-qc refuses when G0 is BLOCKED_NEEDS_SPLITTING.
+  res = runNode(stepGate, ['prune-qc', '--asset-dir', assetDir, '--approved', '--json'], { env });
+  assert.equal(res.status, 1);
+  assert.ok(JSON.parse(res.stdout).errors.some(e => /BLOCKED_NEEDS_SPLITTING/.test(e)));
 
   // 3. G1 cannot bypass blocked G0.
   const solidPath = path.join(assetDir, 'blade.glb');
@@ -329,12 +425,16 @@ test('step-gate: enforces G0 -> G1 (2d/3d/open-sheet/retries) -> G2 -> G3 -> G4 
   assert.equal(res.status, 1);
   assert.match(JSON.parse(res.stdout).errors[0], /G0\.status === 'PASS'/);
 
-  // 4. Add RGBA part -> G0 PASS.
+  // 4. Add RGBA part -> G0 PASS (but G4 still refuses before any G1..G3 PASS).
   fs.mkdirSync(path.join(assetDir, '2d', 'parts'), { recursive: true });
   fs.writeFileSync(path.join(assetDir, '2d', 'parts', 'blade.png'), makePng(64, 64, { alpha: true, fill: 80 }));
   res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G0', '--asset-dir', assetDir, '--piece', 'blade', '--json'], { env });
   assert.equal(res.status, 0);
   assert.equal(JSON.parse(res.stdout).status, 'PASS');
+
+  res = runNode(stepGate, ['prune-qc', '--asset-dir', assetDir, '--approved', '--json'], { env });
+  assert.equal(res.status, 1);
+  assert.ok(JSON.parse(res.stdout).errors.some(e => /Zero G1\.\.G3/.test(e)));
 
   // 5. G1 rejects flat, degenerate, and non-manifold solids, incrementing attempts to Andon at 3.
   const flatPath = path.join(assetDir, 'flat.glb');
@@ -366,6 +466,56 @@ test('step-gate: enforces G0 -> G1 (2d/3d/open-sheet/retries) -> G2 -> G3 -> G4 
   assert.equal(out.andonRecommended, true);
   assert.ok(out.errors.some(e => /degenerate/i.test(e)));
 
+  // R1-04(c): G4 prune-qc refuses while receipt status is ITERATING and preserves qc_evidence.
+  res = runNode(stepGate, ['prune-qc', '--asset-dir', assetDir, '--approved', '--json'], { env });
+  assert.equal(res.status, 1);
+  assert.equal(fs.existsSync(qcOk.mdPath), true);
+
+  // R1-05: G1 rejects empty active scene even when unreachable mesh exists.
+  const emptyScenePath = path.join(assetDir, 'empty_scene.glb');
+  fs.writeFileSync(emptyScenePath, makeSolidGlb({ withUv: true, withMat: true, emptyScene: true }));
+  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', assetDir, '--target', emptyScenePath, '--proof', proofCsv, '--json'], { env });
+  assert.equal(res.status, 1);
+  assert.ok(JSON.parse(res.stdout).errors.some(e => /0 reachable mesh/i.test(e)));
+
+  // R1-05: G1 optional --graph enforces section and edge contracts on a single piece before siblings exist.
+  const earlyGraphPath = path.join(assetDir, 'early_graph.json');
+  fs.writeFileSync(earlyGraphPath, JSON.stringify({
+    asset_id: 'blade_01',
+    category: 'weapons',
+    mode: '3d',
+    parts: [
+      {
+        part_id: 'blade',
+        role: 'plate',
+        source: 'blade.glb',
+        edge: 'both',
+        thickness_profile: [0, 0.5, 1].map(p => ({ position: p, width_mm: 20, thickness_mm: 10 - p * 8, profile: 'diamond' }))
+      },
+      {
+        part_id: 'guard',
+        role: 'guard',
+        source: 'guard_not_built_yet.glb',
+        thickness_profile: [0, 0.5, 1].map(p => ({ position: p, width_mm: 20, thickness_mm: 11 - p * 8, profile: 'rect' }))
+      }
+    ],
+    modules: [{ module_id: 'full', parts: ['blade', 'guard'] }]
+  }), 'utf8');
+  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', assetDir, '--target', solidPath, '--graph', earlyGraphPath, '--proof', proofCsv, '--json'], { env });
+  assert.equal(res.status, 1);
+  assert.ok(JSON.parse(res.stdout).errors.some(e => /edge ratio/i.test(e)));
+
+  const wrongThickPath = path.join(assetDir, 'blade_thick.glb');
+  fs.writeFileSync(wrongThickPath, makeSolidGlb({ depth: 20, tip: 4, withUv: true, withMat: true, diamondSection: true }));
+  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', assetDir, '--target', wrongThickPath, '--graph', earlyGraphPath, '--proof', proofCsv, '--json'], { env });
+  assert.equal(res.status, 1);
+  assert.ok(JSON.parse(res.stdout).errors.some(e => /thickness_mm/i.test(e)));
+
+  const diamondBladePath = path.join(assetDir, 'blade_diamond.glb');
+  fs.writeFileSync(diamondBladePath, makeSolidGlb({ depth: 10, tip: 2, withUv: true, withMat: true, diamondSection: true }));
+  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', assetDir, '--target', diamondBladePath, '--graph', earlyGraphPath, '--proof', proofCsv, '--json'], { env });
+  assert.equal(res.status, 0, JSON.stringify(res.stdout));
+
   // 6. Valid solid with QC verdict SAI writes ITERATING; then free solution switch + replay check -> G1 PASS.
   const qcFail = writeQcPair(path.join(assetDir, 'qc_evidence'), 'blade_fail', { verdictLine: 'Kết luận: SAI' });
   res = runNode(stepGate, [
@@ -375,7 +525,7 @@ test('step-gate: enforces G0 -> G1 (2d/3d/open-sheet/retries) -> G2 -> G3 -> G4 
   assert.equal(res.status, 1);
   out = JSON.parse(res.stdout);
   assert.equal(out.status, 'ITERATING');
-  assert.equal(out.attempts, 4);
+  assert.ok(out.attempts >= 4);
   assert.equal(out.andonRecommended, true);
   fs.rmSync(qcFail.mdPath);
   fs.rmSync(qcFail.imgPath);
@@ -399,7 +549,7 @@ test('step-gate: enforces G0 -> G1 (2d/3d/open-sheet/retries) -> G2 -> G3 -> G4 
   assert.equal(res.status, 0);
   assert.equal(JSON.parse(res.stdout).status, 'PASS');
 
-  // 7. G2 rejects GLB without UV/materials, passes with TEXCOORD_0 + material.
+  // 7. G2 rejects empty scenes, missing/bad TEXCOORD_0, and unassigned materials; passes with VEC2 UV + assigned material.
   const noUvPath = path.join(assetDir, 'no_uv.glb');
   fs.writeFileSync(noUvPath, makeSolidGlb({ withUv: false, withMat: false }));
   res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G2', '--asset-dir', assetDir, '--target', noUvPath, '--proof', proofCsv, '--json'], { env });
@@ -407,6 +557,20 @@ test('step-gate: enforces G0 -> G1 (2d/3d/open-sheet/retries) -> G2 -> G3 -> G4 
   out = JSON.parse(res.stdout);
   assert.ok(out.errors.some(e => /TEXCOORD_0/.test(e)));
   assert.ok(out.errors.some(e => /material/i.test(e)));
+
+  for (const [fname, glbOpts, errRe] of [
+    ['g2_empty_scene.glb', { withUv: true, withMat: true, emptyScene: true }, /0 reachable mesh/i],
+    ['g2_unassigned_mat.glb', { withUv: true, withMat: true, assignMat: false }, /missing valid material index/i],
+    ['g2_vec3_uv.glb', { withUv: true, withMat: true, uvType: 'VEC3' }, /expected VEC2/i],
+    ['g2_count_uv.glb', { withUv: true, withMat: true, uvCountDelta: -2 }, /does not match POSITION count/i],
+    ['g2_oob_uv.glb', { withUv: true, withMat: true, uvOutOfBounds: true }, /bounds outside bufferView/i]
+  ]) {
+    const fpath = path.join(assetDir, fname);
+    fs.writeFileSync(fpath, makeSolidGlb(glbOpts));
+    res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G2', '--asset-dir', assetDir, '--target', fpath, '--proof', proofCsv, '--json'], { env });
+    assert.equal(res.status, 1, `Expected G2 failure for ${fname}`);
+    assert.ok(JSON.parse(res.stdout).errors.some(e => errRe.test(e)), `Expected ${errRe} for ${fname}: ${res.stdout}`);
+  }
 
   res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G2', '--asset-dir', assetDir, '--target', solidPath, '--proof', proofCsv, '--json'], { env });
   assert.equal(res.status, 0);
@@ -442,6 +606,59 @@ test('step-gate: enforces G0 -> G1 (2d/3d/open-sheet/retries) -> G2 -> G3 -> G4 
   fs.writeFileSync(reopenPath, JSON.stringify({ ok: true, tris: 24, materials_ok: true }));
   fs.writeFileSync(blindPath, JSON.stringify({ consistent_win: true }));
   fs.writeFileSync(nonregPath, JSON.stringify({ ok: true }));
+
+  // R1-04(b): G3 without --graph or --single-piece-delivery fails, and unknown --piece fails.
+  res = runNode(stepGate, [
+    'check', '--workflow', 'modular-3d', '--gate', 'G3', '--asset-dir', assetDir,
+    '--reopen-report', reopenPath, '--json'
+  ], { env });
+  assert.equal(res.status, 1);
+  assert.ok(JSON.parse(res.stdout).errors.some(e => /--graph.*--single-piece-delivery/.test(e)));
+
+  res = runNode(stepGate, [
+    'check', '--workflow', 'modular-3d', '--gate', 'G3', '--asset-dir', assetDir,
+    '--single-piece-delivery', '--piece', 'unverified_piece', '--reopen-report', reopenPath, '--json'
+  ], { env });
+  assert.equal(res.status, 1);
+  assert.ok(JSON.parse(res.stdout).errors.some(e => /unverified_piece/.test(e)));
+
+  // R1-08: G3 accepts standard mesh audit reopen schema and rejects non-manifold or zero-material audits.
+  const auditReopenOk = path.join(assetDir, 'audit_reopen_ok.json');
+  const auditReopenBadNm = path.join(assetDir, 'audit_reopen_nm.json');
+  const auditReopenBadMat = path.join(assetDir, 'audit_reopen_mat.json');
+  fs.writeFileSync(auditReopenOk, JSON.stringify({ tris: 420, non_manifold_edges: 0, material_count: 2, budget_mode: 'report', mesh_budget_ok: null }));
+  fs.writeFileSync(auditReopenBadNm, JSON.stringify({ tris: 420, non_manifold_edges: 2, material_count: 2 }));
+  fs.writeFileSync(auditReopenBadMat, JSON.stringify({ tris: 420, non_manifold_edges: 0, material_count: 0 }));
+
+  res = runNode(stepGate, [
+    'check', '--workflow', 'modular-3d', '--gate', 'G3', '--asset-dir', assetDir, '--single-piece-delivery',
+    '--reopen-report', auditReopenBadNm, '--json'
+  ], { env });
+  assert.equal(res.status, 1);
+  res = runNode(stepGate, [
+    'check', '--workflow', 'modular-3d', '--gate', 'G3', '--asset-dir', assetDir, '--single-piece-delivery',
+    '--reopen-report', auditReopenBadMat, '--json'
+  ], { env });
+  assert.equal(res.status, 1);
+  res = runNode(stepGate, [
+    'check', '--workflow', 'modular-3d', '--gate', 'G3', '--asset-dir', assetDir, '--single-piece-delivery',
+    '--reopen-report', auditReopenOk, '--json'
+  ], { env });
+  assert.equal(res.status, 0);
+
+  // R1-04(b): G2 and G3 both block if G0 is not PASS.
+  const rFile = getStepGateReceiptPath(ws, assetDir);
+  const savedReceipt = fs.readFileSync(rFile, 'utf8');
+  const tampered = JSON.parse(savedReceipt);
+  tampered.gates.G0.status = 'BLOCKED_NEEDS_SPLITTING';
+  fs.writeFileSync(rFile, JSON.stringify(tampered), 'utf8');
+  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G2', '--asset-dir', assetDir, '--target', solidPath, '--proof', proofCsv, '--json'], { env });
+  assert.equal(res.status, 1);
+  assert.match(JSON.parse(res.stdout).errors[0], /G0\.status === 'PASS'/);
+  res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G3', '--asset-dir', assetDir, '--single-piece-delivery', '--reopen-report', reopenPath, '--json'], { env });
+  assert.equal(res.status, 1);
+  assert.match(JSON.parse(res.stdout).errors[0], /G0\.status === 'PASS'/);
+  fs.writeFileSync(rFile, savedReceipt, 'utf8');
 
   // Missing guard G2 fails unless --single-piece-delivery is set or guard completes G1+G2.
   res = runNode(stepGate, [
@@ -486,6 +703,16 @@ test('step-gate: enforces G0 -> G1 (2d/3d/open-sheet/retries) -> G2 -> G3 -> G4 
   ], { env });
   assert.equal(res.status, 0);
   assert.equal(JSON.parse(res.stdout).status, 'PASS');
+
+  // R1-04(c): piece-level ITERATING blocks G4 prune-qc even when top-level receipt status is PASS.
+  const prePruneReceipt = fs.readFileSync(rFile, 'utf8');
+  const pieceIterReceipt = JSON.parse(prePruneReceipt);
+  pieceIterReceipt.pieces.guard.G2.status = 'ITERATING';
+  fs.writeFileSync(rFile, JSON.stringify(pieceIterReceipt), 'utf8');
+  res = runNode(stepGate, ['prune-qc', '--asset-dir', assetDir, '--approved', '--json'], { env });
+  assert.equal(res.status, 1);
+  assert.ok(JSON.parse(res.stdout).errors.some(e => /Piece 'guard'.*ITERATING/.test(e)));
+  fs.writeFileSync(rFile, prePruneReceipt, 'utf8');
 
   // 9. G4 prune-qc refuses without --approved (exit 2), supports --dry-run, deletes qc_evidence on --approved.
   res = runNode(stepGate, ['prune-qc', '--asset-dir', assetDir, '--json'], { env });
@@ -561,7 +788,7 @@ test('step-gate: intake-split 2D checks and hair-npr hair_cards open-boundary ru
   assert.equal(res.status, 0);
 });
 
-test('hooks: skill-map-reminder PreInvocation protojson contract, skip rules, and token budget', () => {
+test('hooks: skill-map-reminder PreInvocation protojson contract, depth-2 projects, clean truncation, and skip rules', t => {
   const hook = path.join(HOOKS_DIR, 'skill-map-reminder.mjs');
   let res = runNode(hook, [], {
     input: JSON.stringify({ invocationNum: 0, lastUserInput: 'Thiết kế hệ thống chiến đấu mới' })
@@ -573,7 +800,38 @@ test('hooks: skill-map-reminder PreInvocation protojson contract, skip rules, an
   const msg = out.injectSteps[0].systemMessage.systemMessage;
   assert.ok(msg.includes('Matched Skills & Workflows: [...]'));
   assert.ok(msg.includes('General(') && msg.includes('Roles(') && msg.includes('Workflows('));
+  assert.doesNotMatch(msg, /\.\.\.(?!\])/);
   assert.ok(msg.length < 580, `Expected compact <150-token message, got ${msg.length} chars`);
+
+  // R1-09: discovers nested depth-2 projects and never slices tokens mid-word.
+  const ws = makeTempDir('gs-skillmap-');
+  t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(ws, '.agent', 'skills', 'general'), { recursive: true });
+  fs.mkdirSync(path.join(ws, '.agent', 'skills', 'roles'), { recursive: true });
+  fs.mkdirSync(path.join(ws, '.agent', 'workflows'), { recursive: true });
+  fs.writeFileSync(path.join(ws, '.agent', 'skills', 'general', 'README.md'), '[`guardrails`](guardrails/SKILL.md)\n', 'utf8');
+  fs.writeFileSync(path.join(ws, '.agent', 'skills', 'roles', 'README.md'), '[`producer`](producer/SKILL.md)\n', 'utf8');
+  fs.writeFileSync(path.join(ws, '.agent', 'workflows', 'alpha-workflow.md'), '# A\n', 'utf8');
+  for (const rel of [
+    'Projects/alpha-game/.agent/skills/alpha-skill-one/SKILL.md',
+    'Projects/alpha-game/.agent/skills/alpha-skill-two/SKILL.md',
+    'Projects/series-pack/nested-game/.agent/skills/nested-combat-contracts/SKILL.md',
+    'Projects/series-pack/second-nested-game-with-a-very-long-name/.agent/skills/extra-long-skill-name/SKILL.md'
+  ]) {
+    const full = path.join(ws, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, '# Skill\n', 'utf8');
+  }
+  res = runNode(hook, [], {
+    env: { STUDIO_WORKSPACE: ws, STUDIO_ROLE: '' },
+    input: JSON.stringify({ invocationNum: 0, lastUserInput: 'Plan milestone' })
+  });
+  assert.equal(res.status, 0);
+  const wsMsg = JSON.parse(res.stdout).injectSteps[0].systemMessage.systemMessage;
+  assert.match(wsMsg, /Projects\(3\):/);
+  assert.match(wsMsg, /series-pack\/nested-game/);
+  assert.doesNotMatch(wsMsg, /\.\.\.(?!\])/);
+  assert.ok(wsMsg.length < 580);
 
   res = runNode(hook, [], {
     input: JSON.stringify({ invocationNum: 1, lastUserInput: 'Follow-up model call' })
@@ -582,6 +840,17 @@ test('hooks: skill-map-reminder PreInvocation protojson contract, skip rules, an
 
   res = runNode(hook, [], {
     input: JSON.stringify({ invocationNum: 0, lastUserInput: 'ROLE: engineer\nTASK: build tool' })
+  });
+  assert.deepEqual(JSON.parse(res.stdout), {});
+
+  res = runNode(hook, [], {
+    input: JSON.stringify({ invocationNum: 0, lastUserInput: '[Message] sender=abc content=ROLE: engineer\nTASK: fix' })
+  });
+  assert.deepEqual(JSON.parse(res.stdout), {});
+
+  res = runNode(hook, [], {
+    env: { STUDIO_ROLE: 'engineer' },
+    input: JSON.stringify({ invocationNum: 0, lastUserInput: 'Normal prompt in worker env' })
   });
   assert.deepEqual(JSON.parse(res.stdout), {});
 });
@@ -607,8 +876,8 @@ test('hooks: subagent-dispatch-guard enforces Point 2..5 models, Art floor, skil
     for (const k of Object.keys(out)) assert.ok(['decision', 'reason'].includes(k), `Unexpected key ${k}`);
     return out;
   };
-  const makePrompt = ({ role = 'engineer', point = 3, task = 'Write tests', skills = '.agent/skills/roles/engineer/SKILL.md', extra = '' } = {}) =>
-    `ROLE: ${role}\nTASK: ${task}\nSKILLS TO READ: ${skills}\nC: 2 | I: 2 | F: 2 | V: 2 | POINT: ${point}\n${extra}`;
+  const makePrompt = ({ role = 'engineer', point = 3, vec = 'C: 2 | I: 2 | F: 2 | V: 2', task = 'Write tests', skills = '.agent/skills/roles/engineer/SKILL.md', extra = '' } = {}) =>
+    `ROLE: ${role}\nTASK: ${task}\nSKILLS TO READ: ${skills}\n${vec} | POINT: ${point}\n${extra}`;
 
   // Utility subagents bypass guard.
   assert.equal(invoke({ TypeName: 'browser', Prompt: 'open localhost' }).decision, 'allow');
@@ -618,15 +887,31 @@ test('hooks: subagent-dispatch-guard enforces Point 2..5 models, Art floor, skil
   assert.equal(invoke({ TypeName: 'self', Prompt: makePrompt() }).decision, 'deny');
   assert.equal(invoke({ TypeName: 'self', Model: 'inherit', Prompt: makePrompt() }).decision, 'deny');
 
-  // Missing ROLE / vector / POINT / nonexistent skill path denied.
+  // Missing ROLE / vector / POINT / nonexistent skill path / POINT < max(C,I,F,V) denied.
   assert.equal(invoke({ TypeName: 'self', Model: 'pro', Prompt: 'TASK: x' }).decision, 'deny');
   assert.equal(invoke({ TypeName: 'self', Model: 'pro', Prompt: makePrompt({ skills: '.agent/skills/missing.md' }) }).decision, 'deny');
   assert.equal(invoke({ TypeName: 'self', Model: 'pro', Prompt: makePrompt({ point: 1 }) }).decision, 'deny');
+  assert.equal(invoke({ TypeName: 'self', Model: 'pro', Prompt: makePrompt({ point: 3, vec: 'C: 4 | I: 2 | F: 2 | V: 2' }) }).decision, 'deny');
+  assert.equal(invoke({ TypeName: 'self', Model: 'pro', Prompt: makePrompt({ point: 5, vec: 'C: 5 | I: 2 | F: 2 | V: 2' }) }).decision, 'deny');
 
-  // Point 2: research scout allows flash_lite & art keywords with ALLOWED WRITE PATHS: none; worker denies flash_lite.
+  // R1-01: read-only research scouts on Point 2-4 allow Tier 1 models (flash_lite Point 2 only); visual critique elevates to Point 4+.
   assert.equal(invoke({ TypeName: 'research', Model: 'flash_lite', Prompt: makePrompt({ role: 'research', point: 2, task: 'Inspect blender .glb files', extra: 'ALLOWED WRITE PATHS: none' }) }).decision, 'allow');
+  assert.equal(invoke({ TypeName: 'research', Model: 'terra (medium)', Prompt: makePrompt({ role: 'research', point: 2, task: 'Inspect paths', extra: 'ALLOWED WRITE PATHS: none' }) }).decision, 'allow');
+  assert.equal(invoke({ TypeName: 'research', Model: 'flash', Prompt: makePrompt({ role: 'research', point: 3, vec: 'C: 3 | I: 2 | F: 2 | V: 2', task: 'Scan module contracts', extra: 'ALLOWED WRITE PATHS: none (read-only)' }) }).decision, 'allow');
+  assert.equal(invoke({ TypeName: 'research', Model: 'haiku', Prompt: makePrompt({ role: 'research', point: 4, vec: 'C: 4 | I: 3 | F: 2 | V: 2', task: 'Scan blender .glb metadata', extra: 'ALLOWED WRITE PATHS: none' }) }).decision, 'allow');
+  assert.equal(invoke({ TypeName: 'research', Model: 'terra (medium)', Prompt: makePrompt({ role: 'research', point: 4, vec: 'C: 4 | I: 3 | F: 2 | V: 2', task: 'Scan asset paths', extra: 'ALLOWED WRITE PATHS: none' }) }).decision, 'allow');
+  assert.equal(invoke({ TypeName: 'research', Model: 'flash_lite', Prompt: makePrompt({ role: 'research', point: 3, vec: 'C: 3 | I: 2 | F: 2 | V: 2', task: 'Scan paths', extra: 'ALLOWED WRITE PATHS: none' }) }).decision, 'deny');
+  assert.equal(invoke({ TypeName: 'research', Model: 'flash_lite', Prompt: makePrompt({ role: 'research', point: 4, vec: 'C: 4 | I: 3 | F: 2 | V: 2', task: 'Scan paths', extra: 'ALLOWED WRITE PATHS: none' }) }).decision, 'deny');
+  assert.equal(invoke({ TypeName: 'research', Model: 'Gemini Neon (Low)', Prompt: makePrompt({ role: 'research', point: 2, task: 'Scan paths', extra: 'ALLOWED WRITE PATHS: none' }) }).decision, 'deny');
+  assert.equal(invoke({ TypeName: 'research', Model: 'Gemini Hydrogen (High)', Prompt: makePrompt({ role: 'research', point: 2, task: 'Scan paths', extra: 'ALLOWED WRITE PATHS: none' }) }).decision, 'deny');
+  assert.equal(invoke({ TypeName: 'research', Model: 'flash', Prompt: makePrompt({ role: 'research', point: 2, task: 'Visual QA review of renders', extra: 'ALLOWED WRITE PATHS: none' }) }).decision, 'deny');
+  assert.equal(invoke({ TypeName: 'research', Model: 'Gemini Neon (XHigh)', Prompt: makePrompt({ role: 'research', point: 2, task: 'Visual QA review of renders', extra: 'ALLOWED WRITE PATHS: none' }) }).decision, 'allow');
+  assert.equal(invoke({ TypeName: 'research', Model: 'flash', Prompt: makePrompt({ role: 'research', point: 4, vec: 'C: 4 | I: 3 | F: 2 | V: 2', task: 'Inspect', extra: 'ALLOWED WRITE PATHS: none, src/a.js' }) }).decision, 'deny');
+
+  // Point 2 workers deny flash_lite, allow flash/terra (medium), deny Helium.
   assert.equal(invoke({ TypeName: 'self', Model: 'flash_lite', Prompt: makePrompt({ role: 'engineer', point: 2 }) }).decision, 'deny');
   assert.equal(invoke({ TypeName: 'self', Model: 'flash', Prompt: makePrompt({ role: 'engineer', point: 2 }) }).decision, 'allow');
+  assert.equal(invoke({ TypeName: 'self', Model: 'terra (medium)', Prompt: makePrompt({ role: 'engineer', point: 2 }) }).decision, 'allow');
   assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Helium (High)', Prompt: makePrompt({ role: 'engineer', point: 2 }) }).decision, 'deny');
 
   // Point 3: denies flash/medium, allows pro/sonnet/Gemini Neon (High).
@@ -635,14 +920,17 @@ test('hooks: subagent-dispatch-guard enforces Point 2..5 models, Art floor, skil
   assert.equal(invoke({ TypeName: 'self', Model: 'sonnet', Prompt: makePrompt({ point: 3 }) }).decision, 'allow');
   assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (High)', Prompt: makePrompt({ point: 3 }) }).decision, 'allow');
 
-  // Point 4 & Art/3D Floor: even declared POINT 2 on blender/art-audio denies sonnet/flash and requires top tier.
+  // R1-06: expanded ART_DOMAIN_RE enforces Point 4+ floor for 2D/Visual-QA/shader/vfx/sprite/texture/qc_evidence/step-gate.
   assert.equal(invoke({ TypeName: 'self', Model: 'sonnet', Prompt: makePrompt({ role: 'art-audio', point: 2, skills: '.agent/skills/roles/art-audio/SKILL.md' }) }).decision, 'deny');
   assert.equal(invoke({ TypeName: 'self', Model: 'sonnet', Prompt: makePrompt({ role: 'engineer', point: 3, task: 'Fix stylized-hair mesh .glb export' }) }).decision, 'deny');
+  for (const artTask of ['Audit 2D sprite alpha', 'Run visual-qa pass', 'Check qc_evidence note', 'Tune toon shader', 'Build hit VFX', 'Bake texture atlas']) {
+    assert.equal(invoke({ TypeName: 'self', Model: 'sonnet', Prompt: makePrompt({ role: 'qa', point: 3, task: artTask }) }).decision, 'deny', `Expected Point 4 floor for: ${artTask}`);
+  }
   assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: makePrompt({ role: 'art-audio', point: 4, skills: '.agent/skills/roles/art-audio/SKILL.md' }) }).decision, 'allow');
   assert.equal(invoke({ TypeName: 'self', Model: 'pro', Prompt: makePrompt({ role: 'engineer', point: 5 }) }).decision, 'allow');
-  assert.equal(invoke({ TypeName: 'self', Model: 'opus', Prompt: makePrompt({ role: 'qa', point: 4 }) }).decision, 'allow');
+  assert.equal(invoke({ TypeName: 'self', Model: 'opus', Prompt: makePrompt({ role: 'qa', point: 4, task: 'Run visual-qa pass' }) }).decision, 'allow');
 
-  // Step-gate receipt enforcement on ASSET_DIR + STEP_GATE.
+  // R1-06: strict STEP_GATE progression (G1 requires G0; G2 requires G0+G1; G3 requires G0+G1+G2).
   const assetDir = path.join(ws, 'assets_source', 'weapons', 'axe_01');
   fs.mkdirSync(assetDir, { recursive: true });
   const rPath = getStepGateReceiptPath(ws, assetDir);
@@ -651,6 +939,13 @@ test('hooks: subagent-dispatch-guard enforces Point 2..5 models, Art floor, skil
   fs.mkdirSync(path.dirname(rPath), { recursive: true });
   fs.writeFileSync(rPath, JSON.stringify({ gates: { G0: { status: 'PASS' } } }), 'utf8');
   assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: makePrompt({ role: 'art-audio', point: 4, skills: '.agent/skills/roles/art-audio/SKILL.md', extra: `ASSET_DIR: ${assetDir}\nSTEP_GATE: G1` }) }).decision, 'allow');
+  assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: makePrompt({ role: 'art-audio', point: 4, skills: '.agent/skills/roles/art-audio/SKILL.md', extra: `ASSET_DIR: ${assetDir}\nSTEP_GATE: G2` }) }).decision, 'deny');
+  assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: makePrompt({ role: 'art-audio', point: 4, skills: '.agent/skills/roles/art-audio/SKILL.md', extra: `ASSET_DIR: ${assetDir}\nSTEP_GATE: G3` }) }).decision, 'deny');
+
+  fs.writeFileSync(rPath, JSON.stringify({ gates: { G0: { status: 'PASS' }, G1: { status: 'PASS' } } }), 'utf8');
+  assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: makePrompt({ role: 'art-audio', point: 4, skills: '.agent/skills/roles/art-audio/SKILL.md', extra: `ASSET_DIR: ${assetDir}\nSTEP_GATE: G2` }) }).decision, 'allow');
+
+  fs.writeFileSync(rPath, JSON.stringify({ gates: { G0: { status: 'BLOCKED_NEEDS_SPLITTING' }, G1: { status: 'PASS' }, G2: { status: 'PASS' } } }), 'utf8');
   assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: makePrompt({ role: 'art-audio', point: 4, skills: '.agent/skills/roles/art-audio/SKILL.md', extra: `ASSET_DIR: ${assetDir}\nSTEP_GATE: G3` }) }).decision, 'deny');
 
   fs.writeFileSync(rPath, JSON.stringify({ gates: { G0: { status: 'PASS' }, G1: { status: 'PASS' }, G2: { status: 'PASS' } } }), 'utf8');
@@ -672,17 +967,23 @@ test('hooks: art-step-guard, write-guard extensions, sync-guard ITERATING strike
     return JSON.parse(res.stdout);
   };
 
-  // Working folders & non-art paths always allowed.
+  // Working folders & non-art paths always allowed; nested parts/proof/qc_evidence INSIDE assembled/showcase denied (R1-03a).
   assert.equal(runArtGuard({ Path: 'src/combat.js' }).decision, 'allow');
   assert.equal(runArtGuard({ Path: 'assets_source/weapons/sword/3d/parts/blade.glb' }).decision, 'allow');
+  assert.equal(runArtGuard({ Path: 'assets_source/weapons/sword/3d/parts/assembled/ref.glb' }).decision, 'allow');
   assert.equal(runArtGuard({ Path: 'assets_source/weapons/sword/qc_evidence/blade.md' }).decision, 'allow');
+  assert.equal(runArtGuard({ Path: 'assets_source/weapons/sword/3d/assembled/parts/blade.glb' }).decision, 'deny');
+  assert.equal(runArtGuard({ Path: 'assets_source/weapons/sword/3d/assembled/proof/p1.png' }).decision, 'deny');
+  assert.equal(runArtGuard({ Path: 'assets_source/weapons/sword/showcase/qc_evidence/note.md' }).decision, 'deny');
 
   // Assembled/showcase blocked before G0 & G1 PASS, both write_file and run_command.
   assert.equal(runArtGuard({ Path: 'assets_source/weapons/sword/3d/assembled/sword.glb' }).decision, 'deny');
   assert.equal(runArtGuard({ CommandLine: 'blender -b --python make.py -- --out assets_source/weapons/sword/showcase/hero.png' }).decision, 'deny');
   assert.equal(runArtGuard({ CommandLine: 'node .agent/tools/step-gate.mjs status --asset-dir assets_source/weapons/sword' }).decision, 'allow');
 
-  // Active Artist-lab asset with qc_evidence/ blocked until G0 & G1 PASS.
+  // R1-03(b) & R1-07: brand-new Artist-lab asset blocked by default; marker/smoke/legacy_diagnostics exemptions work neutrally.
+  assert.equal(runArtGuard({ Path: 'Artist-lab/uncreated_hero/assembled/hero.glb' }).decision, 'deny');
+  assert.equal(runArtGuard({ Path: 'Artist-lab/uncreated_hero/assembled/parts/sub.glb' }).decision, 'deny');
   const labHair = path.join(ws, 'Artist-lab', 'demo_hair');
   fs.mkdirSync(path.join(labHair, 'qc_evidence'), { recursive: true });
   assert.equal(runArtGuard({ Path: 'Artist-lab/demo_hair/showcase/preview.png' }).decision, 'deny');
@@ -691,8 +992,35 @@ test('hooks: art-step-guard, write-guard extensions, sync-guard ITERATING strike
   fs.writeFileSync(labReceipt, JSON.stringify({ assetDir: labHair, slug: getStepGateSlug(ws, labHair), status: 'PASS', gates: { G0: { status: 'PASS' }, G1: { status: 'PASS' } } }), 'utf8');
   assert.equal(runArtGuard({ Path: 'Artist-lab/demo_hair/showcase/preview.png' }).decision, 'allow');
 
-  // Legacy Osterra-Artist-Workflow-Lab fixture without receipt stays exempt.
-  assert.equal(runArtGuard({ Path: 'Artist-lab/Osterra-Artist-Workflow-Lab/_smoke_outputs/bench_05/assembled/x.glb' }).decision, 'allow');
+  const exemptMarkerLab = path.join(ws, 'Artist-lab', 'legacy-marker-lab');
+  fs.mkdirSync(exemptMarkerLab, { recursive: true });
+  fs.writeFileSync(path.join(exemptMarkerLab, '.step-gate-exempt'), '', 'utf8');
+  assert.equal(runArtGuard({ Path: 'Artist-lab/legacy-marker-lab/sample_a/assembled/x.glb' }).decision, 'allow');
+
+  const selftestLab = path.join(ws, 'Artist-lab', 'selftest-fixture-lab');
+  fs.mkdirSync(selftestLab, { recursive: true });
+  fs.writeFileSync(path.join(selftestLab, 'run_lab_selftest.mjs'), '// fixture\n', 'utf8');
+  assert.equal(runArtGuard({ Path: 'Artist-lab/selftest-fixture-lab/sample_b/assembled/x.glb' }).decision, 'allow');
+  assert.equal(runArtGuard({ Path: 'Artist-lab/any-lab/_smoke_outputs/sample_c/assembled/x.glb' }).decision, 'allow');
+  assert.equal(runArtGuard({ Path: 'Artist-lab/any-lab/_legacy_diagnostics/sample_d/showcase/x.png' }).decision, 'allow');
+  assert.equal(runArtGuard({ Path: 'Artist-lab/uncreated_hero/assembled/_smoke_outputs/cheat.glb' }).decision, 'deny');
+
+  // R1-03(c): runtime exports under assets/, public/assets/, and Content/ blocked until matching source G0+G1 PASS.
+  assert.equal(runArtGuard({ Path: 'Projects/demo/assets/weapons/sword/sword.glb' }).decision, 'deny');
+  assert.equal(runArtGuard({ CommandLine: 'blender -b --python exp.py -- --out Projects/demo/assets/weapons/sword/sword.glb' }).decision, 'deny');
+  assert.equal(runArtGuard({ Path: 'Projects/demo/public/assets/props/lantern/lantern.png' }).decision, 'deny');
+  assert.equal(runArtGuard({ Path: 'Projects/demo/Content/characters/hero/hero.glb' }).decision, 'deny');
+
+  const demoSwordSrc = path.join(ws, 'Projects', 'demo', 'assets_source', 'weapons', 'sword');
+  const demoSwordReceipt = getStepGateReceiptPath(ws, demoSwordSrc);
+  fs.mkdirSync(path.dirname(demoSwordReceipt), { recursive: true });
+  fs.writeFileSync(demoSwordReceipt, JSON.stringify({ status: 'PASS', gates: { G0: { status: 'PASS' }, G1: { status: 'PASS' } } }), 'utf8');
+  assert.equal(runArtGuard({ Path: 'Projects/demo/assets/weapons/sword/sword.glb' }).decision, 'allow');
+
+  const demoLanternFallback = path.join(ws, 'Projects', 'demo', 'public', 'assets', 'props', 'lantern');
+  const demoLanternReceipt = getStepGateReceiptPath(ws, demoLanternFallback);
+  fs.writeFileSync(demoLanternReceipt, JSON.stringify({ status: 'PASS', gates: { G0: { status: 'PASS' }, G1: { status: 'PASS' } } }), 'utf8');
+  assert.equal(runArtGuard({ Path: 'Projects/demo/public/assets/props/lantern/lantern.png' }).decision, 'allow');
 
   // Unlock once G0 & G1 PASS.
   const swordDir = path.join(ws, 'assets_source', 'weapons', 'sword');
@@ -758,13 +1086,46 @@ test('hooks: art-step-guard, write-guard extensions, sync-guard ITERATING strike
   assert.ok(dgOut.errors.some(e => /5-10 non-empty lines/.test(e)));
   assert.ok(dgOut.errors.some(e => /BLOCKED_NEEDS_SPLITTING/.test(e)));
 
-  // Fix all three issues -> dept-gate passes.
+  // R1-10: dept-gate catches invalid qc_evidence when only the image is in --touched, and rejects ITERATING gates even after G4.
+  res = runNode(path.join(TOOLS_DIR, 'dept-gate.mjs'), [
+    '--role', 'art-audio', '--project', proj, '--handoff', handoff,
+    '--touched', 'assets_source/weapons/lance/qc_evidence/p.png', '--json'
+  ], { env });
+  assert.equal(res.status, 1);
+  assert.ok(JSON.parse(res.stdout).errors.some(e => /5-10 non-empty lines/.test(e)));
+
+  // Fix leak & QC note, but set ITERATING on G1 alongside G4 PASS -> still rejected.
   fs.rmSync(path.join(proj, 'assets', 'qc_evidence'), { recursive: true, force: true });
   writeQcPair(path.join(proj, 'assets_source', 'weapons', 'lance', 'qc_evidence'), 'p');
-  fs.writeFileSync(lanceReceipt, JSON.stringify({ gates: { G0: { status: 'PASS' }, G1: { status: 'PASS' } } }), 'utf8');
+  fs.writeFileSync(lanceReceipt, JSON.stringify({
+    status: 'PASS',
+    gates: { G0: { status: 'PASS' }, G1: { status: 'ITERATING' }, G4: { status: 'PASS' } }
+  }), 'utf8');
+  res = runNode(path.join(TOOLS_DIR, 'dept-gate.mjs'), [
+    '--role', 'art-audio', '--project', proj, '--handoff', handoff,
+    '--touched', 'assets_source/weapons/lance/qc_evidence/p.png,assets_source/weapons/lance/qc_evidence/p.md', '--json'
+  ], { env });
+  assert.equal(res.status, 1);
+  assert.ok(JSON.parse(res.stdout).errors.some(e => /G1 status is 'ITERATING'/.test(e)));
+
+  // Piece-level ITERATING also rejected even when top-level gates PASS.
+  fs.writeFileSync(lanceReceipt, JSON.stringify({
+    status: 'PASS',
+    gates: { G0: { status: 'PASS' }, G1: { status: 'PASS' }, G4: { status: 'PASS' } },
+    pieces: { guard: { G2: { status: 'ITERATING' } } }
+  }), 'utf8');
   res = runNode(path.join(TOOLS_DIR, 'dept-gate.mjs'), [
     '--role', 'art-audio', '--project', proj, '--handoff', handoff,
     '--touched', 'assets_source/weapons/lance/qc_evidence/p.md', '--json'
+  ], { env });
+  assert.equal(res.status, 1);
+  assert.ok(JSON.parse(res.stdout).errors.some(e => /piece 'guard'.*ITERATING/.test(e)));
+
+  // Clean PASS receipt -> dept-gate passes.
+  fs.writeFileSync(lanceReceipt, JSON.stringify({ status: 'PASS', gates: { G0: { status: 'PASS' }, G1: { status: 'PASS' } } }), 'utf8');
+  res = runNode(path.join(TOOLS_DIR, 'dept-gate.mjs'), [
+    '--role', 'art-audio', '--project', proj, '--handoff', handoff,
+    '--touched', 'assets_source/weapons/lance/qc_evidence/p.png,assets_source/weapons/lance/qc_evidence/p.md', '--json'
   ], { env });
   assert.equal(res.status, 0);
 

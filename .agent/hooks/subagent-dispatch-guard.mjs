@@ -8,7 +8,8 @@ const VALID_ROLES = new Set([
   'level', 'art-audio', 'architect', 'engineer', 'qa'
 ]);
 const UTILITY_SUBAGENTS = new Set(['browser', 'image-generator']);
-const ART_DOMAIN_RE = /\b(artist-lab|blender|modular-asset|character-gen|stylized-hair|anime-character-3d|art-material-intake|lookdev|mesh|3d|hair)\b|\.glb\b/i;
+const ART_DOMAIN_RE = /\b(artist-lab|blender|modular-asset|character-gen|stylized-hair|anime-character-3d|art-material-intake|lookdev|mesh|3d|2d|hair|visual[- ]qa|qc_evidence|step-gate|sprite|shader|vfx|texture)\b|\.glb\b/i;
+const VISUAL_CRITIQUE_RE = /\b(visual[- ]qa|visual\s+(?:review|critique|audit|verdict|judge)|blind\s*a\/b|qc_evidence|art\s+(?:critique|review)|lookdev\s+(?:review|critique|judge)|likeness\s+(?:review|critique|check)|critique\s+(?:(?:the|these|our|final)\s+)?(?:render|renders|image|images|visual|visuals|mesh|art|silhouette|character)|review\s+(?:(?:the|these|our|final)\s+)?(?:render|renders|screenshot|screenshots|image|images|visuals|lookdev))\b/i;
 
 function respond(obj) {
   process.stdout.write(JSON.stringify(obj));
@@ -42,7 +43,7 @@ function resolveAssetDir(rawDir, workspace, cwd) {
   return fromCwd;
 }
 
-function checkModelFloor(modelRaw, requiredPoint, role, isArtDomain) {
+function checkModelFloor(modelRaw, requiredPoint, role, isArtDomain, isReadOnlyResearch) {
   const model = String(modelRaw || '').trim();
   const lower = model.toLowerCase();
   if (!model || lower === 'inherit') {
@@ -52,10 +53,23 @@ function checkModelFloor(modelRaw, requiredPoint, role, isArtDomain) {
     return `Model '${model}' is below studio floor for Point ${requiredPoint}.`;
   }
 
+  if (isReadOnlyResearch && requiredPoint <= 4) {
+    if (requiredPoint > 2 && /^flash_lite$/i.test(lower)) {
+      return `Model '${model}' denied for Point ${requiredPoint} research scout (flash_lite is Point 2 only).`;
+    }
+    const allowedScout = requiredPoint === 2
+      ? /^(flash_lite|flash|pro|haiku|sonnet|opus|terra\s*\(medium\)|sol(?:\s*\((?:high|xhigh)\))?|astra(?:\s*\((?:high|xhigh)\))?|gemini neon(?:\s*\((?:medium|high|xhigh)\))?|gemini carbon\s*\(high\))$/i
+      : /^(flash|pro|haiku|sonnet|opus|terra\s*\(medium\)|sol(?:\s*\((?:high|xhigh)\))?|astra(?:\s*\((?:high|xhigh)\))?|gemini neon(?:\s*\((?:medium|high|xhigh)\))?|gemini carbon\s*\(high\))$/i;
+    if (!allowedScout.test(lower)) {
+      return `Model '${model}' is not allowed for Point ${requiredPoint} read-only research scout.`;
+    }
+    return null;
+  }
+
   if (requiredPoint >= 4) {
     const allowedP4 = /^(pro|opus|astra|astra\s*\(xhigh\)|gemini neon\s*\((?:high|xhigh)\)|gemini carbon\s*\(high\))$/i;
     if (!allowedP4.test(lower)) {
-      const floorTag = isArtDomain ? 'Point 4+ (Artist/3D/Visual-QA Floor)' : `Point ${requiredPoint}`;
+      const floorTag = isArtDomain ? 'Point 4+ (Artist/2D-3D/Visual-QA Floor)' : `Point ${requiredPoint}`;
       return `Model '${model}' denied for ${floorTag}. Allowed: Gemini Neon (XHigh), Gemini Neon (High), Gemini Carbon (High), pro, opus, astra.`;
     }
     return null;
@@ -68,14 +82,6 @@ function checkModelFloor(modelRaw, requiredPoint, role, isArtDomain) {
     const allowedP3 = /^(pro|sonnet|opus|sol|sol\s*\((?:high|xhigh)\)|astra|astra\s*\((?:high|xhigh)\)|gemini neon\s*\((?:high|xhigh)\)|gemini carbon\s*\(high\))$/i;
     if (!allowedP3.test(lower)) {
       return `Model '${model}' is not an approved Point 3 model.`;
-    }
-    return null;
-  }
-
-  if (role === 'research') {
-    const allowedScout = /^(flash_lite|flash|pro|haiku|sonnet|opus|gemini neon(?:\s*\((?:medium|high|xhigh)\))?|gemini carbon\s*\(high\))$/i;
-    if (!allowedScout.test(lower)) {
-      return `Model '${model}' is not allowed for Point 2 research scout.`;
     }
     return null;
   }
@@ -117,14 +123,23 @@ process.stdin.on('end', () => {
       return deny(`Subagent Dispatch Guard: Prompt must declare a valid ROLE: (${[...VALID_ROLES].join('|')}).`);
     }
 
-    if (!/\bC\s*:\s*\d+\s*\|\s*I\s*:\s*\d+\s*\|\s*F\s*:\s*\d+\s*\|\s*V\s*:\s*\d+/i.test(prompt)) {
-      return deny('Subagent Dispatch Guard: Prompt must include complexity vector "C: <n> | I: <n> | F: <n> | V: <n>".');
+    const vecMatch = prompt.match(/\bC\s*:\s*(\d+)\s*\|\s*I\s*:\s*(\d+)\s*\|\s*F\s*:\s*(\d+)\s*\|\s*V\s*:\s*(\d+)\b/i);
+    if (!vecMatch) {
+      return deny('Subagent Dispatch Guard: Prompt must include complexity vector "C: <1-4> | I: <1-4> | F: <1-4> | V: <1-4>".');
     }
+    const scores = vecMatch.slice(1, 5).map(n => Number.parseInt(n, 10));
+    if (scores.some(n => !Number.isInteger(n) || n < 1 || n > 4)) {
+      return deny(`Subagent Dispatch Guard: C/I/F/V scores must each be in 1..4 (got C:${scores[0]} I:${scores[1]} F:${scores[2]} V:${scores[3]}).`);
+    }
+    const maxScore = Math.max(...scores);
 
     const pointMatch = prompt.match(/\bPOINT\s*:\s*(\d+)\b/i);
     const declaredPoint = pointMatch ? Number.parseInt(pointMatch[1], 10) : NaN;
     if (!Number.isInteger(declaredPoint) || declaredPoint < 2 || declaredPoint > 5) {
       return deny('Subagent Dispatch Guard: Prompt must declare POINT: 2..5 for subagent dispatch.');
+    }
+    if (declaredPoint < maxScore) {
+      return deny(`Subagent Dispatch Guard: declared POINT (${declaredPoint}) cannot be less than max(C,I,F,V) (${maxScore}).`);
     }
 
     const skillsMatch = prompt.match(/^\s*SKILLS\s+TO\s+READ\s*:\s*(.+)$/im);
@@ -143,11 +158,14 @@ process.stdin.on('end', () => {
       }
     }
 
-    const isReadOnlyResearch = role === 'research' && /^\s*ALLOWED\s+WRITE\s+PATHS\s*:\s*none\b/im.test(prompt);
-    const isArtDomain = role === 'art-audio' || (!isReadOnlyResearch && ART_DOMAIN_RE.test(prompt));
+    const isVisualCritique = VISUAL_CRITIQUE_RE.test(prompt);
+    const isReadOnlyResearch = role === 'research' &&
+      /^\s*ALLOWED\s+WRITE\s+PATHS\s*:\s*none(?:\s*\([^)\r\n]*\))?\s*$/im.test(prompt) &&
+      !isVisualCritique;
+    const isArtDomain = role === 'art-audio' || isVisualCritique || (!isReadOnlyResearch && ART_DOMAIN_RE.test(prompt));
     const requiredPoint = Math.max(declaredPoint, isArtDomain ? 4 : 2);
 
-    const modelErr = checkModelFloor(model, requiredPoint, role, isArtDomain);
+    const modelErr = checkModelFloor(model, requiredPoint, role, isArtDomain, isReadOnlyResearch);
     if (modelErr) {
       return deny(`Subagent Dispatch Guard: ${modelErr}`);
     }
@@ -158,14 +176,17 @@ process.stdin.on('end', () => {
       const assetDir = resolveAssetDir(assetDirMatch[1], workspace, cwd);
       const gate = stepGateMatch[1].toUpperCase();
       const receipt = readStepGateReceipt(workspace, assetDir);
-      if (gate === 'G1' || gate === 'G2') {
-        if (receipt?.gates?.G0?.status !== 'PASS') {
-          return deny(`Subagent Dispatch Guard: cannot dispatch STEP_GATE ${gate} for '${assetDirMatch[1].trim()}' because G0 status is '${receipt?.gates?.G0?.status || 'MISSING'}' (expected PASS).`);
-        }
-      } else if (gate === 'G3') {
-        if (receipt?.gates?.G1?.status !== 'PASS' || receipt?.gates?.G2?.status !== 'PASS') {
-          return deny(`Subagent Dispatch Guard: cannot dispatch STEP_GATE G3 for '${assetDirMatch[1].trim()}' until both G1 and G2 PASS (G1=${receipt?.gates?.G1?.status || 'MISSING'}, G2=${receipt?.gates?.G2?.status || 'MISSING'}).`);
-        }
+      const g0 = receipt?.gates?.G0?.status || 'MISSING';
+      const g1 = receipt?.gates?.G1?.status || 'MISSING';
+      const g2 = receipt?.gates?.G2?.status || 'MISSING';
+      if (gate === 'G1' && g0 !== 'PASS') {
+        return deny(`Subagent Dispatch Guard: cannot dispatch STEP_GATE G1 for '${assetDirMatch[1].trim()}' until G0 PASS (G0=${g0}).`);
+      }
+      if (gate === 'G2' && (g0 !== 'PASS' || g1 !== 'PASS')) {
+        return deny(`Subagent Dispatch Guard: cannot dispatch STEP_GATE G2 for '${assetDirMatch[1].trim()}' until G0 and G1 PASS (G0=${g0}, G1=${g1}).`);
+      }
+      if (gate === 'G3' && (g0 !== 'PASS' || g1 !== 'PASS' || g2 !== 'PASS')) {
+        return deny(`Subagent Dispatch Guard: cannot dispatch STEP_GATE G3 for '${assetDirMatch[1].trim()}' until G0, G1, and G2 PASS (G0=${g0}, G1=${g1}, G2=${g2}).`);
       }
     }
 
