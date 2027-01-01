@@ -1,13 +1,13 @@
 ---
 name: multi-view-character
-version: "2.2.0"
+version: "2.3.0"
 released: "2027-01-01"
-description: Provider-neutral Master -> Optimize G0-G4 tactical workflow for humanoid and quadruped character production covering multi-angle turnaround plates, Direct Poly-by-Poly & Reference-Fit construction, rigid pose ratios, Plain-Shell garments, reversible skin masks with 312-ray sweeps, parametric base checks, and Optimize runtime binding.
+description: Provider-neutral Master -> Optimize G0-G4 tactical workflow for humanoid and quadruped character production covering multi-angle turnaround plates, Direct Poly-by-Poly & Reference-Fit construction, rigid pose ratios, Plain-Shell garments, reversible skin masks with 312-ray sweeps, Author != Judge ROLE: art-qa dual-track >= 95% gates (W6a/W6b), and Optimize runtime binding.
 ---
 
 # Workflow W3: Multi-View & Reference-Fit Character Pipeline (`Master -> Optimize`, `G0 -> G4`)
 
-Used by [character-gen](../skills/general/character-gen/SKILL.md) and [art-audio](../skills/roles/art-audio/SKILL.md) for custom characters, creatures, directional sprites, and 3D character packs across any engine. Pair with [W1](art-material-intake-and-split.md) for sub-material intake and [W4](stylized-hair-and-npr-shading.md) for hair volumes and NPR shading.
+Used by [character-gen](../skills/general/character-gen/SKILL.md) and [art-audio](../skills/roles/art-audio/SKILL.md) for custom characters, creatures, directional sprites, and 3D character packs across any engine, and graded independently by [art-qa](../skills/roles/art-qa/SKILL.md) ([W6a](art-qa-visual-match.md) + [W6b](art-qa-3d-specialist.md)). Pair with [W1](art-material-intake-and-split.md) for sub-material intake and [W4](stylized-hair-and-npr-shading.md) for hair volumes and NPR shading.
 
 ## 1. Directory Layout per Character
 
@@ -25,7 +25,7 @@ assets_source/characters/<char-id>/
 │   ├── observations.json             # Measured landmarks & camera/reference notes
 │   ├── edit.json                     # Explicit artist/parameter adjustments
 │   └── solved_fit.json               # Deterministic solved cage/fit output
-└── qc_evidence/                      # Temporary G1-G3 5-10 line Vietnamese QC pairs (pruned at G4)
+└── qc_evidence/                      # Temporary G1-G3 ROLE: art-qa .qa.json + 5-12 line Vietnamese .md pairs (pruned at G4; proof/ persists)
 ```
 
 ## 2. Source, Anatomy & Non-Humanoid / Quadruped Branch
@@ -45,7 +45,7 @@ Provider names (e.g., `image-generator`, local diffusion, or licensed API genera
 
 ## 4. Tactical Toolbox (Free Solutions) vs Hard `step-gate.mjs` Goals (`G0 -> G4`)
 
-Workers freely choose or switch modeling approaches (`Direct Poly-by-Poly`, `Reference-Fit` cage, `SubD`, `Sculpt + Retopo`, or authorized parametric bases) while every gate locks measurable physical and visual goals via `step-gate.mjs`.
+Workers (`ROLE: art-audio`) freely choose or switch modeling approaches (`Direct Poly-by-Poly`, `Reference-Fit` cage, `SubD`, `Sculpt + Retopo`, or authorized parametric bases), submitting `proof/<piece>_<gateLower>_submission.json` + diagnostic `Human Audit Pack` sheets (`visual_sheets >= 960` px, `>= 3` `384x384` `macro_crops`, `flat_id_alpha` RGBA `alpha=0 >= 0.05` & zero `BackKey` wash on `G1`/`G3`, `wireframe_sheet`, `matcap_orientation_sheet`, `uv_checker_sheet` on `G2`/`G3`, `topology_dump` on `subd_quad`) while banned from `qc_evidence/` & `G1–G3`/`prune-qc`. Fresh `Point >= 4` `ROLE: art-qa` grades every `G1–G3` submission via `art-qa-measure.mjs` ([W6a](art-qa-visual-match.md) + [W6b](art-qa-3d-specialist.md)) before `producer` verifies `step-gate.mjs`.
 
 ### G0 · Sub-Material Intake & Single-Piece Lock
 - Run [W1](art-material-intake-and-split.md) intake on reference plates / separated RGBA sub-materials, then lock `1` active piece:
@@ -64,14 +64,14 @@ Workers freely choose or switch modeling approaches (`Direct Poly-by-Poly`, `Ref
   - Fit the **rib cage and bust independently** (keeping bust volume outside the underarm deformation zone) and check sections above, at, and below apex.
   - When lowering arms or posing limbs, distribute twist along the forearm/lower leg and carry each protected **hand, foot, and digit** as a rigid frame beyond the wrist/ankle transition so **min/max posed-to-fitted edge-length ratio `== 1.0`** within numerical precision.
 - **Clean-Room Reference-Fit Determinism:** Keep `observations.json`, `edit.json`, and `solved_fit.json` strictly separate; prove **byte-identical replay** (`--replay-a` / `--replay-b` SHA-256 match) regenerating `solved_fit.json` before manual sculpting.
-- **Hard Goal (`step-gate.mjs` G1):** `0` non-manifold edges after `0.0001 mm` weld (`0` over-shared if intentional open-sheet), `0` degenerate tris or inverted quad corners (`n·(p×q) > 0`), byte-identical replay (when fitting is used), `0°/90°` + held-out `3/4` proof renders (`>= 2`), protected hand/foot rigid ratio `== 1.0`, and paired `5–10`-line Vietnamese `qc_evidence/<stem>.{png,md}` (`<= 3` retry/solution-switch loops before `🚨 Andon`).
+- **Hard Goal (`art-qa` + `producer` `step-gate.mjs` G1):** Author submits `proof/<piece>_g1_submission.json` + diagnostic sheets (`0°/90°` + holdout `3/4`, `flat_id_alpha`, `wireframe_sheet`, `matcap_orientation_sheet`, `topology_dump`). Fresh `ROLE: art-qa` writes `qc_evidence/<stem>.{qa.json,md}` (`5–12` Vietnamese lines). `producer` runs `step-gate.mjs` verifying `0` non-manifold edges (`0` over-shared if intentional open-sheet), `0` degenerate tris or inverted quad corners (`n·(p×q) > 0`), byte-identical replay (when fitting is used), rigid hand/foot ratio `== 1.0`, `min(Track A, Track B) >= 95.0%`, `0` Hard Vetoes, and `4-Layer Fault Trace` (`<= 3` loops before `🚨 Andon`).
 
 ### G2 · Plain-Shell Garments, Reversible Skin Mask & `312`-Ray Sweep
 - **`Plain-Shell` Garment Structure:** Fit plain garment shells over the complete intact body first (trims, belts, and outlines hidden). Turn fitted hems and cuffs inward with a **rolled `facing`** extending behind the contact line. Verify trousers form **two independent leg tubes joined by a continuous crotch panel** (reject a single skirt tube with a painted center seam). Inspect grazing and underside angles for `0` exposed single-sided cut edges.
 - **User Permission & Reversible Skin Mask:** Ask the Director explicitly before hiding covered skin; never delete base body polygons. Link a **reversible per-outfit mask** so removing or swapping garments restores intact skin cleanly.
 - **`312`-Ray Spherical Visibility Sweep:** On the evaluated + skinned mesh across rest and extreme poses (outlines/hair/props hidden), sample every newly exposed mask boundary vertex plus `5` interior points per edge (`0.06, 0.25, 0.50, 0.75, 0.94`) across **`312` directions** (`24` azimuths at `15°` steps × `13` elevations from `-75°..+75°` plus `-88°/+88°`). Require **`0` exposed cut edges, holes, or unintended skin leaks**, plus a separate triangle-intersection clearance pass.
 - **Surface, UVs & Face Normal Proxy:** Ensure clean `TEXCOORD_0` UVs (keeping both `UV-offset` and `blendshape` paths open) and pair stylized faces with `Face_Proxy_Mask` / `Head-Bone Face SDF` per [W4](stylized-hair-and-npr-shading.md).
-- **Hard Goal (`step-gate.mjs` G2):** Valid `TEXCOORD_0` + `materials >= 1`, Plain-Shell underside + `312`-ray sweep proof renders (`>= 2`), and passing `qc_evidence/`.
+- **Hard Goal (`art-qa` + `producer` `step-gate.mjs` G2):** Author submits `proof/<piece>_g2_submission.json` adding `uv_checker_sheet >= 960` px + `color_swatches` + Plain-Shell underside & `312`-ray sweep proofs. Fresh `ROLE: art-qa` + `producer` `step-gate.mjs` verify `TEXCOORD_0` + `materials >= 1`, `UV` overlap/collapse scan clean, `min(Track A, Track B) >= 95.0%`, `0` Hard Vetoes, and valid `qc_evidence/`.
 
 ### G3 · Optimize Rig, Twist Weights, Expression Runtime & Fresh Reopen
 Derive runtime deliverables **only** from an accepted `master_ref`, gated by measured project `registry.yaml` caps:
@@ -79,10 +79,10 @@ Derive runtime deliverables **only** from an accepted `master_ref`, gated by mea
 - **3D Runtime Rig & Twist Bones:** Retopo from the verified low cage/Master, bake `Normal/AO/Curvature`, pack LODs/atlases, apply approved reversible hidden-skin masks, normalize weights (`<= 4` bone influences per vertex), and bind **`UpperArm`/`ForeArm`/`Thigh` twist bones** to prevent candy-wrapper joint collapse.
 - **`UV-offset` vs `blendshape whitelist`:** Choose facial runtime tech by engine measurement in `registry.yaml` (dense multi-unit tactical scenes favor `UV-offset` + 2D portraits; hero close-ups measure a small `blendshape whitelist`).
 - **Fresh GLB Reopen & Real-Clip `foot-drift`:** Reopen exported `.glb` fresh (`--reopen-report` verifying `ok: true`, material colors, `tris > 0`, custom properties, weights, sockets). Measure world-space **`foot-drift`** on a real locomotion clip **plus a deliberately slipped negative test** to prove the drift detector catches real slips.
-- **Hard Goal (`step-gate.mjs` G3):** Run `step-gate.mjs check --workflow character-fit --gate G3 --asset-dir <dir> --reopen-report <reopen.json> --blind-report <blind.json> --nonregress-report <nonregress.json> --qc-pair qc_evidence/<stem>.md --json` (with `--graph` + `--runtime` when assembled).
+- **Hard Goal (`art-qa` + `producer` `step-gate.mjs` G3):** Author submits `proof/<piece>_g3_submission.json` + reopen/blind/nonregress reports; fresh `ROLE: art-qa` grades via `W6a`/`W6b` into `qc_evidence/<stem>.{qa.json,md}`; `producer` runs `step-gate.mjs check --workflow character-fit --gate G3 --asset-dir <dir> --reopen-report <reopen.json> --blind-report <blind.json> --nonregress-report <nonregress.json> --qc-pair qc_evidence/<stem>.md --json` (with `--graph` + `--runtime` when assembled), enforcing `min(Track A, Track B) >= 95.0%`.
 
-### G4 · Director Approval & QC Evidence Pruning
-Run `node .agent/tools/step-gate.mjs prune-qc --asset-dir <dir> --approved --json` immediately after Director approval so `0` temporary `qc_evidence/` files remain.
+### G4 · Director Approval, QC Prune & Persistent `Human Audit Pack`
+`producer` runs `node .agent/tools/step-gate.mjs prune-qc --asset-dir <dir> --approved --json` immediately after Director approval so `0` temporary `qc_evidence/` files remain while `proof/` persists as the `Human Audit Pack` for random `H1`/`H2` spot-checks (`False-Pass Ratchet` on any escaped defect).
 
 ## 5. Optional External Parametric Base Checklist (Vendor-Neutral)
 

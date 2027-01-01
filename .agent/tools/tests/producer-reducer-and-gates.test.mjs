@@ -424,7 +424,11 @@ test('validate-skills --general-purity catches leaked terms & setup-codex-skills
       fs.mkdirSync(ws2Workflows, { recursive: true });
       fs.writeFileSync(path.join(ws2Skills, 'README.md'), '# Skills\n', 'utf8');
       fs.writeFileSync(path.join(ws2Skills, 'general', 'README.md'), '# General\n', 'utf8');
-      fs.writeFileSync(path.join(ws2Workflows, 'sample.md'), '# Sample Workflow\n', 'utf8');
+      fs.writeFileSync(
+        path.join(ws2Workflows, 'sample.md'),
+        `---\nname: sample\nversion: "1.0.0"\nreleased: "2026-12-21"\ndescription: "Sample workflow fixture for host link verification."\n---\n# Sample Workflow\n`,
+        'utf8'
+      );
       fs.writeFileSync(
         path.join(ws2Gen, 'SKILL.md'),
         `---\nname: sample\nversion: "1.0.0"\nreleased: "2026-12-21"\ndescription: "Sample skill for testing host discovery links. Not for production."\n---\n# Sample\n\nSee [Sample](../../../workflows/sample.md).\n\n## Gotchas\n- None.\n`,

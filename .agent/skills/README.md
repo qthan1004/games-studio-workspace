@@ -1,6 +1,6 @@
 # Studio Skills — Master Roadmap
 
-**Version:** `2.2.0` | **Released:** `2027-01-01`
+**Version:** `2.3.0` | **Released:** `2027-01-01`
 
 Fast-scan navigation map for all studio skills and tactical workflows across Claude Code, Gemini/Antigravity, and GPT/Codex. Read only the `1–4` skills/workflows matched to the active task and open your reply with `Matched Skills & Workflows: [...]`.
 
@@ -13,7 +13,7 @@ Active Task Skills = [General Rules Touched] + [Active Studio Role(s)] + [Projec
 | Cluster | Path | Purpose | Roadmap |
 |---|---|---|---|
 | **1. General (`15`)** | `general/*` | Universal rules enforced across **every** role whenever touching that activity | [general/README.md](general/README.md) |
-| **2. Roles (`10`)** | `roles/*` | Department playbooks (`01..06`, Code, QA, Research, Producer) | [roles/README.md](roles/README.md) |
+| **2. Roles (`11`)** | `roles/*` | Department playbooks (`01..06`, Code, Artist QA, Code/GDD QA, Research, Producer) | [roles/README.md](roles/README.md) |
 | **3. Specialist** | `Projects/<game>/.agent/skills/*` | Per-game Engine & Genre skills isolated inside each game repo | `Projects/<game>/.agent/skills/README.md` |
 
 ## End-to-End Game Production Flow
@@ -22,8 +22,8 @@ Active Task Skills = [General Rules Touched] + [Active Studio Role(s)] + [Projec
 flowchart LR
     P0["0. Reference-by-Default & Taste (producer, taste, clarify)"] --> P1["1. Research & Concept (research, narrative, designer)"]
     P1 --> P2["2. Math, World & Art Lock (balance, level, art-audio, architect, sync)"]
-    P2 --> P3["3. Build & Gates (step-gate.mjs G0-G4 -> dept-gate.mjs <= 3x -> producer-reducer.mjs)"]
-    P3 --> P4["4. Critique, Playtest & Ship (qa, polish-scorecard, git, mr, adversarial-review)"]
+    P2 --> P3["3. Build & Gates (art-qa + step-gate.mjs G0-G4 >= 95% -> dept-gate.mjs <= 3x -> producer-reducer.mjs)"]
+    P3 --> P4["4. Critique, Playtest & Ship (qa, art-qa H1/H2 Audit Pack, polish-scorecard, git, mr, adversarial-review)"]
 ```
 
 ## Quick Lookup: Which Skill Owns What?
@@ -44,4 +44,5 @@ flowchart LR
 - **Local-Scout-First surgical retrieval (`Tier 0`)** -> [`general/context-scout`](general/context-scout/SKILL.md)
 - **Manual-only `.agent-runs/` evidence cleanup (Director-triggered only)** -> [`general/clean-evidence`](general/clean-evidence/SKILL.md)
 - **Single-chat `Producer-Reducer` Showrunner & `Point 1–5` dispatch** -> [`roles/producer`](roles/producer/SKILL.md) ([`workflows/model-routing.md`](../workflows/model-routing.md), [`workflows/parallel-dispatch.md`](../workflows/parallel-dispatch.md))
-- **Department craft (`research`, `narrative`, `designer`, `balance`, `level`, `art-audio`, `architect`, `engineer`, `qa`)** -> [`roles/README.md`](roles/README.md)
+- **Independent Artist QA (`Author != Judge`, `Track A H1` & `Track B H2` `>= 95%`)** -> [`roles/art-qa`](roles/art-qa/SKILL.md) ([W6a: `art-qa-visual-match.md`](../workflows/art-qa-visual-match.md), [W6b: `art-qa-3d-specialist.md`](../workflows/art-qa-3d-specialist.md))
+- **Department craft (`research`, `narrative`, `designer`, `balance`, `level`, `art-audio`, `art-qa`, `architect`, `engineer`, `qa`)** -> [`roles/README.md`](roles/README.md)

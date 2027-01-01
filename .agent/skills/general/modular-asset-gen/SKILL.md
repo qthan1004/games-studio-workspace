@@ -26,7 +26,7 @@ description: >
 3. **`phase: master` -> `phase: optimize`:**
    - **Master (`budget_mode: "report"`):** Zero authoring caps; measure and report `tris`, `materials`, `bones`, `morphs`, `draw_calls`. Vary width/depth across `0 / 0.5 / 1` slices and `5%/95%` bevels (`constant_section_reason` if flat).
    - **Optimize (`from master_ref`, `budget_mode: "enforce"`):** Retopo, bake `Normal/AO/Curvature`, pack LODs/atlases, and gate on measured `registry.yaml` caps (`<= 1–2` draw calls/consolidated asset default target).
-4. **Free Solutions, Hard `G0–G4` Evidence:** Choose or swap any local/DCC modeling tactic across `<= 3` retry loops (`🚨 Andon` on attempt `3`). Pair every `G1–G3` check with a `5–10`-line Vietnamese `qc_evidence/<stem>.{png,md}` (`Kết luận`, `Vì sao / Lý do`, `Prompt / Solution Delta`), then delete via `step-gate.mjs prune-qc --approved` (`G4`) upon Director approval.
+4. **Free Solutions, Hard `G0–G4` Evidence (`Author != Judge`):** Choose or swap any local/DCC modeling tactic across `<= 3` retry loops (`🚨 Andon` on attempt `3`). The author submits `proof/*_submission.json`; for `G1–G3`, a fresh `Point >= 4` [`art-qa`](../../roles/art-qa/SKILL.md) session (`W6a`/`W6b`) independently grades `5–12`-line Vietnamese `qc_evidence/<stem>.{qa.json,md}` (`Kết luận`, `Điểm khớp`, `Vì sao / Lý do`, optional `Giải trình góc nhìn`, `Trace gốc lỗi` on `< 95%`/fail, `Prompt / Solution Delta`) for `step-gate.mjs` (`min(Track A, Track B) >= 95.0%`), then `producer` deletes `qc_evidence/` via `step-gate.mjs prune-qc --approved` (`G4`) while retaining `proof/` as the `Human Audit Pack`.
 
 ## Gotchas
 

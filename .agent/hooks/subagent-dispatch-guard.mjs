@@ -5,7 +5,7 @@ import { readStepGateReceipt, resolveWorkspace } from '../tools/lib/studio-gates
 
 const VALID_ROLES = new Set([
   'producer', 'research', 'narrative', 'designer', 'balance',
-  'level', 'art-audio', 'architect', 'engineer', 'qa'
+  'level', 'art-audio', 'art-qa', 'architect', 'engineer', 'qa'
 ]);
 const UTILITY_SUBAGENTS = new Set(['browser', 'image-generator']);
 const ART_DOMAIN_RE = /\b(artist-lab|blender|modular-asset|character-gen|stylized-hair|anime-character-3d|art-material-intake|lookdev|mesh|3d|2d|hair|visual[- ]qa|qc_evidence|step-gate|sprite|shader|vfx|texture)\b|\.glb\b/i;
@@ -162,12 +162,20 @@ process.stdin.on('end', () => {
     const isReadOnlyResearch = role === 'research' &&
       /^\s*ALLOWED\s+WRITE\s+PATHS\s*:\s*none(?:\s*\([^)\r\n]*\))?\s*$/im.test(prompt) &&
       !isVisualCritique;
-    const isArtDomain = role === 'art-audio' || isVisualCritique || (!isReadOnlyResearch && ART_DOMAIN_RE.test(prompt));
+    const isArtDomain = role === 'art-audio' || role === 'art-qa' || isVisualCritique || (!isReadOnlyResearch && ART_DOMAIN_RE.test(prompt));
     const requiredPoint = Math.max(declaredPoint, isArtDomain ? 4 : 2);
 
     const modelErr = checkModelFloor(model, requiredPoint, role, isArtDomain, isReadOnlyResearch);
     if (modelErr) {
       return deny(`Subagent Dispatch Guard: ${modelErr}`);
+    }
+
+    if (role === 'art-qa') {
+      const hasAssetDir = /^\s*ASSET_DIR\s*:\s*\S+/im.test(prompt);
+      const hasSha = /^\s*(?:TARGET_SHA256|SUBMISSION_SHA256)\s*:\s*[0-9a-f]{8,64}\b/im.test(prompt);
+      if (!hasAssetDir || !hasSha) {
+        return deny('Subagent Dispatch Guard: ROLE: art-qa requires ASSET_DIR: and TARGET_SHA256: (or SUBMISSION_SHA256:) in prompt.');
+      }
     }
 
     const assetDirMatch = prompt.match(/^\s*ASSET_DIR\s*:\s*([^\r\n]+)/im);

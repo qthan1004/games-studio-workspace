@@ -153,6 +153,42 @@ export function readStepGateReceipt(workspace, assetDir) {
   }
 }
 
+function normalizePathKey(targetPath) {
+  return path.resolve(String(targetPath || ''))
+    .replace(/\\/g, '/')
+    .replace(/\/+$/, '')
+    .replace(/^[A-Z]:/, m => m.toLowerCase());
+}
+
+export function getArtQaProvenanceDir(workspace) {
+  const ws = path.resolve(workspace || resolveWorkspace());
+  return path.join(ws, '.agent-runs', 'art-qa-provenance');
+}
+
+export function getQaFileProvenancePath(workspace, targetPath) {
+  return path.join(getArtQaProvenanceDir(workspace), `file-${sha1(normalizePathKey(targetPath)).slice(0, 16)}.json`);
+}
+
+export function getAssetAuthorProvenancePath(workspace, assetDir) {
+  const ws = path.resolve(workspace || resolveWorkspace());
+  return path.join(getArtQaProvenanceDir(ws), `author-${getStepGateSlug(ws, assetDir)}.json`);
+}
+
+export function getQaSessionProvenancePath(workspace, qaConversationId) {
+  return path.join(getArtQaProvenanceDir(workspace), `session-${sha1(String(qaConversationId || '')).slice(0, 16)}.json`);
+}
+
+export function resolveAssetDirFromPath(filePath) {
+  const norm = path.resolve(String(filePath || '')).replace(/\\/g, '/');
+  const srcMatch = norm.match(/^(.*\/assets_source\/[^/]+\/[^/]+)(?:\/|$)/i);
+  if (srcMatch) return path.resolve(srcMatch[1]);
+  const subMatch = norm.match(/^(.*?)\/(?:2d|3d|proof|qc_evidence|parts|plates|reference_fit|assembled|showcase)(?:\/|$)/i);
+  if (subMatch && subMatch[1]) return path.resolve(subMatch[1]);
+  const labMatch = norm.match(/^(.*\/Artist-lab\/[^/]+)(?:\/|$)/i);
+  if (labMatch) return path.resolve(labMatch[1]);
+  return null;
+}
+
 export function decodeImageDimensions(bytes, filePath) {
   const name = String(filePath || '');
   if (/\.png$/i.test(name)) {
@@ -222,9 +258,18 @@ const VERDICT_LINE_RE = /^(?:(?:#{1,6}|\d+\.|[-*+])\s*)?[*_`]*\s*(?:kết\s+lu�
 const REASON_FIELD_RE = /^(?:(?:#{1,6}|\d+\.|[-*+])\s*)?[*_`]*\s*(?:vì\s+sao|vi\s+sao|lý\s+do|ly\s+do)[^:\-–—\r\n]{0,24}[:\-–—]\s*(.*)$/iu;
 const NEXT_FIELD_RE = /^(?:(?:#{1,6}|\d+\.|[-*+])\s*)?[*_`]*\s*(?:(?:prompt\s*\/\s*)?(?:giải\s*pháp|giai\s*phap|solution)(?:\s+delta)?|prompt(?:\s+delta)?|delta|bước\s+tiếp(?:\s+theo)?|buoc\s+tiep(?:\s+theo)?|hành\s+động|hanh\s+dong|chỉnh\s+sửa|chinh\s+sua|cần\s+chỉnh|can\s+chinh)[^:\-–—\r\n]{0,24}(?::|\s[-–—])\s*(.*)$/iu;
 const WAIT_APPROVAL_RE = /^(?:(?:#{1,6}|\d+\.|[-*+])\s*)?[*_`]*\s*(?:chờ\s+duyệt|cho\s+duyet)(?![\p{L}\p{N}_])/iu;
+const MATCH_SCORE_FIELD_RE = /^(?:(?:#{1,6}|\d+\.|[-*+])\s*)?[*_`]*\s*(?:điểm\s+khớp|diem\s+khop)[^:\-–—\r\n]{0,24}[:\-–—]\s*(.*)$/iu;
+const OCCLUSION_FIELD_RE = /^(?:(?:#{1,6}|\d+\.|[-*+])\s*)?[*_`]*\s*(?:giải\s+trình\s+góc\s+nhìn|giai\s+trinh\s+goc\s+nhin)[^:\-–—\r\n]{0,24}[:\-–—]\s*(.*)$/iu;
+const FAULT_TRACE_FIELD_RE = /^(?:(?:#{1,6}|\d+\.|[-*+])\s*)?[*_`]*\s*(?:trace\s+gốc\s+lỗi|trace\s+goc\s+loi)[^:\-–—\r\n]{0,24}[:\-–—]\s*(.*)$/iu;
 
 function isQcFieldHeader(line) {
-  return VERDICT_LINE_RE.test(line) || REASON_FIELD_RE.test(line) || NEXT_FIELD_RE.test(line) || WAIT_APPROVAL_RE.test(line);
+  return VERDICT_LINE_RE.test(line) ||
+    REASON_FIELD_RE.test(line) ||
+    NEXT_FIELD_RE.test(line) ||
+    WAIT_APPROVAL_RE.test(line) ||
+    MATCH_SCORE_FIELD_RE.test(line) ||
+    OCCLUSION_FIELD_RE.test(line) ||
+    FAULT_TRACE_FIELD_RE.test(line);
 }
 
 function parseQcVerdict(nfcLine, rawRhs) {
@@ -283,14 +328,17 @@ export function validateQcPair(qcInputPath) {
 
   let lineCount = 0;
   let verdict = null;
+  let hasMatchScoreLine = false;
+  let hasOcclusionLine = false;
+  let hasFaultTraceLine = false;
   if (!fs.existsSync(mdPath) || !fs.statSync(mdPath).isFile()) {
     errors.push(`QC markdown file missing: ${mdPath}`);
   } else {
     const rawMd = fs.readFileSync(mdPath, 'utf8').replace(/^\uFEFF/, '');
     const nonEmpty = rawMd.split(/\r?\n/).map(l => l.trim().normalize('NFC')).filter(Boolean);
     lineCount = nonEmpty.length;
-    if (lineCount < 5 || lineCount > 10) {
-      errors.push(`QC markdown must contain 5-10 non-empty lines (found ${lineCount}).`);
+    if (lineCount < 5 || lineCount > 12) {
+      errors.push(`QC markdown must contain 5-12 non-empty lines (found ${lineCount}).`);
     }
 
     let verdictLineIdx = -1;
@@ -298,6 +346,18 @@ export function validateQcPair(qcInputPath) {
     let nextLineIdx = -1;
     for (let i = 0; i < nonEmpty.length; i++) {
       const line = nonEmpty[i];
+      const msMatch = line.match(MATCH_SCORE_FIELD_RE);
+      if (msMatch && msMatch[1].replace(/[*_`]+/g, '').trim().length > 0) {
+        hasMatchScoreLine = true;
+      }
+      const occMatch = line.match(OCCLUSION_FIELD_RE);
+      if (occMatch && occMatch[1].replace(/[*_`]+/g, '').trim().length > 0) {
+        hasOcclusionLine = true;
+      }
+      const ftMatch = line.match(FAULT_TRACE_FIELD_RE);
+      if (ftMatch && ftMatch[1].replace(/[*_`]+/g, '').trim().length > 0) {
+        hasFaultTraceLine = true;
+      }
       const vMatch = line.match(VERDICT_LINE_RE);
       if (vMatch) {
         if (verdictLineIdx < 0) {
@@ -340,5 +400,16 @@ export function validateQcPair(qcInputPath) {
     }
   }
 
-  return { ok: errors.length === 0, verdict, lineCount, mdPath, imagePath, imageInfo, errors };
+  return {
+    ok: errors.length === 0,
+    verdict,
+    lineCount,
+    hasMatchScoreLine,
+    hasOcclusionLine,
+    hasFaultTraceLine,
+    mdPath,
+    imagePath,
+    imageInfo,
+    errors
+  };
 }

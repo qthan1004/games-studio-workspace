@@ -92,12 +92,15 @@ If `step-gate.mjs` returns `BLOCKED_NEEDS_SPLITTING`, stop immediately and propo
 # 1. Mesh topology audit (Master phase: report counts only, gate non-manifold/UV/crossing)
 "<BLENDER_EXE>" --background --factory-startup --python Artist-lab/Osterra-Artist-Workflow-Lab/bench_03_quad_audit_and_hard_blockout/audit_game_mesh.py -- --input <lab_asset_dir>/parts/head_bare.glb --out-json <lab_asset_dir>/proof/head_bare_audit.json --budget-mode report --skip-reopen
 
-# 2. Silhouette overlay (0 deg & 90 deg) + multi-angle contact sheet (including withheld 3/4)
+# 2. Silhouette overlay (0 deg & 90 deg) + full diagnostic Human Audit Pack sheets in proof/ (>= 960 px, >= 3 384x384 macro crops, flat_id_alpha RGBA alpha=0 >= 0.05 zero BackKey wash, wireframe_sheet, matcap_orientation_sheet, topology_dump)
 python Artist-lab/Osterra-Artist-Workflow-Lab/bench_01_lookdev_loop/compare_lookdev.py overlay --ref <ref_front_png> --render <lab_asset_dir>/proof/front_0.png --target-length-m 0.24 --out-png <lab_asset_dir>/proof/overlay_front.png --out-json <lab_asset_dir>/proof/overlay_front.json
-python Artist-lab/Osterra-Artist-Workflow-Lab/bench_01_lookdev_loop/compare_lookdev.py sheet --angles-dir <lab_asset_dir>/proof/angles --out <lab_asset_dir>/qc_evidence/head_bare_g1.png
+python Artist-lab/Osterra-Artist-Workflow-Lab/bench_01_lookdev_loop/compare_lookdev.py sheet --angles-dir <lab_asset_dir>/proof/angles --out <lab_asset_dir>/proof/head_bare_g1_sheet.png
 ```
 
-**Create Sibling `qc_evidence/head_bare_g1.md` (`5–10` non-empty Vietnamese lines)** containing `Kết luận: ĐÚNG | SAI | CẦN CHỈNH`, `Vì sao đúng / sai`, and `Prompt / Giải pháp Delta`, then lock `G1`:
+**`Author != Judge` Submission, Independent `ROLE: art-qa` & `producer` `G1` Lock:**
+1. **`ROLE: art-audio` (Author)** writes `proof/head_bare_g1_submission.json` (`schema_version: 1`, `workflow: "character-fit"`, `gate: "G1"`, `piece: "head_bare"`, `mode: "3d"`, `surface_class: "organic_subd"`, `topology_contract: "subd_quad"`, `target_path`, `target_sha256`, `visual_sheets`, `macro_crops`, `flat_id_alpha`, `wireframe_sheet`, `matcap_orientation_sheet`, `topology_dump`, `paired_views`, `color_swatches`, `aperture_rois`) — author is **banned** from writing `qc_evidence/` or running `G1` / `prune-qc`.
+2. **Fresh `Point >= 4` `ROLE: art-qa`** (blind to `3d/generators/*.py`) runs `node .agent/tools/art-qa-measure.mjs measure --asset-dir <lab_asset_dir> --submission proof/head_bare_g1_submission.json --out-stem head_bare_g1 --json`, grades `W6a` (`Track A H1`) + `W6b` (`Track B H2`), and writes `qc_evidence/head_bare_g1.qa.json` + **`5–12` non-empty Vietnamese lines** in `qc_evidence/head_bare_g1.md` (`- Kết luận: ĐÚNG | SAI | CẦN CHỈNH`, `- Điểm khớp: Track A ...% | Track B ...%`, optional `- Giải trình góc nhìn:`, mandatory `- Trace gốc lỗi:` on `< 95%`/fail, `- Prompt / Solution Delta:`).
+3. **`producer`** verifies `G1` (`min(Track A, Track B) >= 95.0%`, `>= 90%` subscores, `<= +5.0%` inflation cap, `11` Hard Vetoes):
 
 ```powershell
 node .agent/tools/step-gate.mjs check --workflow character-fit --gate G1 --asset-dir <lab_asset_dir> --piece head_bare --target parts/head_bare.glb --proof proof/front_0.png,proof/side_90.png --qc-pair qc_evidence/head_bare_g1.md --json
@@ -120,7 +123,7 @@ Only start hair after bare-face `G1` passes (hair hides skull, jaw, and socket e
    - Transfer smooth face/hair normals from hidden proxy cages (`Face_Proxy_Mask`, `Hair_Proxy_Dome`) via `Data Transfer`.
    - Apply `2-Step Toon Cel-Shade` + `Face SDF` (`pack_soft_field_sdf.py` / `bake_contact_shade.py` pattern), `HAIR-4` brow visibility through bangs, and `Inverted-Hull` ink outline with `Light Path -> Is Shadow Ray -> Transparent` plus vertex-weight tip tapering.
    - Verify `360°` directional light sweep and eye-blink closure (`0`, `0.48`, `0.98`) with zero iris or lash poke-through.
-4. **Run `G2` Surface & Shading Gate:**
+4. **Submit `G2`, Grade via Fresh `ROLE: art-qa` & Verify (`producer`):** Author exports `uv_checker_sheet >= 960` px, `color_swatches` (`CIEDE2000`), light-sweep/blink proofs, and `proof/L2_front_bangs_g2_submission.json`; fresh `Point >= 4` `ROLE: art-qa` runs `art-qa-measure.mjs` (`W6a`/`W6b`) into `qc_evidence/L2_front_bangs_g2.{qa.json,md}`; `producer` runs:
 
 ```powershell
 node .agent/tools/step-gate.mjs check --workflow hair-npr --gate G2 --asset-dir <lab_asset_dir> --piece L2_front_bangs --target parts/L2_front_bangs.glb --proof proof/light_sweep_a.png,proof/light_sweep_b.png --qc-pair qc_evidence/L2_front_bangs_g2.md --json
@@ -145,12 +148,12 @@ node .agent/tools/step-gate.mjs check --workflow hair-npr --gate G2 --asset-dir 
    python Artist-lab/Osterra-Artist-Workflow-Lab/bench_01_lookdev_loop/compare_lookdev.py blindpairs --a <prev_angles_dir> --b <lab_asset_dir>/proof/angles --out <lab_asset_dir>/proof/blind_ab
    ```
    Always judge with the character reference sheet side by side: beating a weak previous build while missing character likeness is still a **FAIL**.
-3. **Run `G3` Assembly / Delivery Gate:**
+3. **Submit `G3`, Grade via Fresh `ROLE: art-qa` & Verify (`producer`):** Author emits `proof/head_bare_g3_submission.json` (full diagnostic sheets + `flat_id_alpha` + `uv_checker_sheet` + reopen/blind/nonregress reports); fresh `Point >= 4` `ROLE: art-qa` runs `art-qa-measure.mjs` (`W6a`/`W6b`) writing `qc_evidence/head_g3.{qa.json,md}`; `producer` runs:
    ```powershell
    node .agent/tools/step-gate.mjs check --workflow character-fit --gate G3 --asset-dir <lab_asset_dir> --piece head_bare --single-piece-delivery --reopen-report proof/reopen_report.json --nonregress-report proof/nonregress.json --blind-report proof/blind_result.json --qc-pair qc_evidence/head_g3.md --json
    ```
    *(Passes canonical `--reopen-report proof/reopen_report.json`; `step-gate.mjs` also accepts the standard `audit_game_mesh.py` audit schema (`tris > 0`, `non_manifold_edges === 0`, `material_count > 0`) directly. For multi-part assemblies, pass `--graph assembly_graph.json --runtime assembled/<asset>.glb` instead of `--single-piece-delivery`.)*
-4. **Director Approval & `G4` QC Prune:** Immediately after the Director approves the asset, remove all temporary `qc_evidence/` files so `0` QC scratch artifacts leak into runtime or committed deliverables:
+4. **Director Approval, `G4` QC Prune & Persistent `Human Audit Pack`:** Immediately after the Director approves the asset, `producer` removes temporary `qc_evidence/` while preserving `proof/` permanently (`.blend`, `.glb`, all diagnostic sheets, `submission.json`, `art-qa-measure.mjs` JSON) for random `H1`/`H2` spot-checks (`False-Pass Ratchet` revokes any caught defect to `ITERATING` + permanent Canary Regression Test):
    ```powershell
    node .agent/tools/step-gate.mjs prune-qc --asset-dir <lab_asset_dir> --approved --dry-run --json
    node .agent/tools/step-gate.mjs prune-qc --asset-dir <lab_asset_dir> --approved --json

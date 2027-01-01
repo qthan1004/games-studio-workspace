@@ -15,13 +15,33 @@ const ART_CATEGORIES = new Set([
 const SRC_ASSETS_RE = /(?:^|\/)src\/assets\//i;
 const RUNTIME_BASE_RE = /^(.*?)\/(public\/assets|assets|Content)\/([^/]+)\/(.+)$/i;
 const SHELL_META_RE = /[\r\n;|&><`]|(?:\$\()/;
-const GATE_SCRIPT_RE = /(?:^|\/)\.agent\/tools\/(?:step-gate|dept-gate|check-modular-assembly)\.mjs$/i;
+const GATE_SCRIPT_RE = /(?:^|\/)\.agent\/tools\/(?:step-gate|dept-gate|check-modular-assembly|art-qa-measure)\.mjs$/i;
+const QC_EVIDENCE_ARTIFACT_RE = /(^|\/)qc_evidence\/[^/]+\.(?:md|qa\.json)$/i;
+const QC_EVIDENCE_DIR_RE = /(?:^|\/)qc_evidence(?:\/|$)/i;
+const QC_EVIDENCE_SHELL_RE = /(?:^|[\\/\s"'`(=])qc_evidence(?:[\\/\s"'`)]|$)/i;
+const ART_AUDIO_RESTRICTED_SHELL_RE = /(?:^|[\\/\s"'`(=])(?:step-gate\.mjs|art-qa-measure\.mjs\b.*--out-stem|\.agent-runs[\\/](?:art-qa-provenance|step-gates)|qc_evidence)(?:[\\/\s"'`)=,]|$)/i;
+const KNOWN_ROLES = new Set([
+  'producer', 'research', 'narrative', 'designer', 'balance',
+  'level', 'art-audio', 'art-qa', 'architect', 'engineer', 'qa'
+]);
 const READ_ONLY_CMDS = new Set(['get-content', 'get-childitem', 'select-string', 'test-path', 'ls', 'cat', 'rg', 'dir']);
 const READ_ONLY_GIT_SUBS = new Set(['status', 'diff', 'log', 'show']);
 
 function respond(obj) {
   process.stdout.write(JSON.stringify(obj));
   process.exit(0);
+}
+
+function detectActiveRole(payload) {
+  const envRole = (process.env.STUDIO_ROLE || '').trim().toLowerCase();
+  if (envRole && KNOWN_ROLES.has(envRole)) return envRole;
+  const promptText = String(payload?.lastUserInput || payload?.prompt || '');
+  const tagMatch = promptText.match(/(?:^|\n|\bcontent=)\s*ROLE\s*:\s*([a-z-]+)\b/im);
+  if (tagMatch) {
+    const tagged = tagMatch[1].toLowerCase();
+    if (KNOWN_ROLES.has(tagged)) return tagged;
+  }
+  return '';
 }
 
 function tokenizeSimpleCommand(seg) {
@@ -53,20 +73,73 @@ function tokenizeSimpleCommand(seg) {
   return tokens;
 }
 
-function isSafeGateToolCommand(cmd) {
+function parseSafeGateToolCommand(cmd) {
   const trimmed = String(cmd || '').trim();
-  if (!trimmed || SHELL_META_RE.test(trimmed)) return false;
+  if (!trimmed || SHELL_META_RE.test(trimmed)) return null;
   const tokens = tokenizeSimpleCommand(trimmed);
-  if (!tokens || tokens.length < 2) return false;
+  if (!tokens || tokens.length < 2) return null;
   const exe = path.basename(tokens[0]).toLowerCase();
-  if (exe !== 'node' && exe !== 'node.exe') return false;
+  if (exe !== 'node' && exe !== 'node.exe') return null;
   let idx = 1;
   while (idx < tokens.length && tokens[idx].startsWith('-')) {
     if (tokens[idx] === '--no-warnings') idx++;
-    else return false;
+    else return null;
   }
-  if (idx >= tokens.length) return false;
-  return GATE_SCRIPT_RE.test(tokens[idx].replace(/\\/g, '/'));
+  if (idx >= tokens.length) return null;
+  const normScript = tokens[idx].replace(/\\/g, '/');
+  if (!GATE_SCRIPT_RE.test(normScript)) return null;
+  return { scriptName: path.basename(normScript).toLowerCase(), args: tokens.slice(idx + 1) };
+}
+
+function getAllFlagValues(args, flagName) {
+  const values = [];
+  for (let i = 0; i < args.length; i++) {
+    const tok = args[i];
+    if (tok === flagName) {
+      if (i + 1 < args.length) {
+        values.push(args[i + 1]);
+        i++;
+      } else {
+        values.push('');
+      }
+    } else if (tok.startsWith(`${flagName}=`)) {
+      values.push(tok.slice(flagName.length + 1));
+    }
+  }
+  return values;
+}
+
+function evaluateGateToolForRole(parsed, activeRole) {
+  const { scriptName, args } = parsed;
+  const sub = String(args[0] || '').toLowerCase();
+  if (scriptName === 'step-gate.mjs') {
+    if (activeRole === 'art-audio') {
+      if (sub === 'status') return null;
+      if (sub === 'check') {
+        const gates = getAllFlagValues(args, '--gate');
+        if (gates.length === 1 && gates[0].toUpperCase() === 'G0') return null;
+        const detail = gates.length === 0 ? '(missing)' : gates.map(g => g || '(missing)').join(', ');
+        return `Art Step Guard: ROLE: art-audio cannot run step-gate.mjs check --gate ${detail} (Author != Judge; only a single --gate G0 is allowed).`;
+      }
+      if (sub === 'prune-qc' || sub === 'reset-andon') {
+        return `Art Step Guard: ROLE: art-audio cannot execute step-gate.mjs ${sub}.`;
+      }
+      return `Art Step Guard: ROLE: art-audio cannot execute step-gate.mjs ${sub || '(unknown)'}.`;
+    }
+    if (activeRole === 'art-qa') {
+      if (sub === 'status') return null;
+      return `Art Step Guard: ROLE: art-qa cannot execute step-gate.mjs ${sub || '(unknown)'}; Producer runs step-gate.mjs.`;
+    }
+    return null;
+  }
+  if (scriptName === 'art-qa-measure.mjs') {
+    const hasOutStem = args.some(t => /^--out-stem(?:=|$)/i.test(t));
+    if (activeRole === 'art-audio' && hasOutStem) {
+      return 'Art Step Guard: ROLE: art-audio cannot pass --out-stem to art-qa-measure.mjs (writes qc_evidence/).';
+    }
+    return null;
+  }
+  return null;
 }
 
 function isSafeReadOnlyCommand(cmd) {
@@ -252,16 +325,64 @@ process.stdin.on('end', () => {
     const args = payload?.toolCall?.args || payload?.tool_input || {};
     const cwd = payload?.cwd || process.cwd();
     const workspace = resolveWorkspace();
+    const activeRole = detectActiveRole(payload);
 
     const targets = [];
     const fileTarget = args.Path || args.TargetFile || args.file_path || args.target_file || args.path || '';
     if (typeof fileTarget === 'string' && fileTarget.trim()) {
+      const absFile = path.resolve(cwd, fileTarget.trim());
+      const normFile = absFile.replace(/\\/g, '/');
+      if (activeRole === 'art-qa' && !QC_EVIDENCE_ARTIFACT_RE.test(normFile)) {
+        return respond({
+          decision: 'deny',
+          reason: `Art Step Guard: ROLE: art-qa may only write qc_evidence/*.md or *.qa.json (blocked: ${fileTarget.trim()}).`
+        });
+      }
+      if (activeRole === 'art-audio' && QC_EVIDENCE_DIR_RE.test(normFile)) {
+        return respond({
+          decision: 'deny',
+          reason: `Art Step Guard: ROLE: art-audio cannot write to qc_evidence/ (Author != Judge).`
+        });
+      }
       targets.push(fileTarget.trim());
     }
     const cmdLine = args.CommandLine || args.command || '';
     if (typeof cmdLine === 'string' && cmdLine.trim()) {
-      if (isSafeGateToolCommand(cmdLine) || isSafeReadOnlyCommand(cmdLine)) {
+      if (isSafeReadOnlyCommand(cmdLine)) {
         return respond({ decision: 'allow' });
+      }
+      const parsedGate = parseSafeGateToolCommand(cmdLine);
+      if (parsedGate) {
+        const denyReason = evaluateGateToolForRole(parsedGate, activeRole);
+        if (denyReason) return respond({ decision: 'deny', reason: denyReason });
+        return respond({ decision: 'allow' });
+      }
+      for (const seg of splitCommandSegments(cmdLine)) {
+        if (isSafeReadOnlyCommand(seg)) continue;
+        const parsedSegGate = parseSafeGateToolCommand(seg);
+        if (parsedSegGate) {
+          const denyReason = evaluateGateToolForRole(parsedSegGate, activeRole);
+          if (denyReason) return respond({ decision: 'deny', reason: denyReason });
+          continue;
+        }
+        if (activeRole === 'art-qa') {
+          return respond({
+            decision: 'deny',
+            reason: 'Art Step Guard: ROLE: art-qa may only run read-only shell commands or art-qa-measure.mjs.'
+          });
+        }
+        if (activeRole === 'art-audio' && ART_AUDIO_RESTRICTED_SHELL_RE.test(seg)) {
+          return respond({
+            decision: 'deny',
+            reason: 'Art Step Guard: ROLE: art-audio cannot invoke restricted gate, provenance, or qc_evidence shell commands.'
+          });
+        }
+        if (QC_EVIDENCE_SHELL_RE.test(seg)) {
+          return respond({
+            decision: 'deny',
+            reason: 'Art Step Guard: non-whitelisted shell command cannot touch qc_evidence/.'
+          });
+        }
       }
       targets.push(...extractCommandPaths(cmdLine));
     }

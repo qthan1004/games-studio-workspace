@@ -91,10 +91,14 @@ for (const sub of ['general', 'roles']) {
 
 const skillFiles = walkSkillFiles(rootDir);
 const seenNames = new Set();
+const canonicalSkillsRoot = path.resolve(import.meta.dirname, '..', 'skills');
+const enforceShortDispatchers = values.strict || rootDir === canonicalSkillsRoot;
+const SHORT_DISPATCHER_SKILLS = new Set(['roles/art-qa/skill.md', 'roles/art-audio/skill.md']);
 
 for (const file of skillFiles) {
   filesChecked++;
   const rel = path.relative(process.cwd(), file).replace(/\\/g, '/');
+  const relFromRoot = path.relative(rootDir, file).replace(/\\/g, '/').toLowerCase();
   const dirName = path.basename(path.dirname(file));
   const content = fs.readFileSync(file, 'utf8');
   const parsed = parseFrontmatter(content);
@@ -130,6 +134,9 @@ for (const file of skillFiles) {
   if (totalLines > 150) {
     errors.push(`${rel}: ${totalLines} lines exceeds studio concise limit of 150 lines (extract complex steps to workflows/ or tools/)`);
   }
+  if (enforceShortDispatchers && SHORT_DISPATCHER_SKILLS.has(relFromRoot) && totalLines > 85) {
+    errors.push(`${rel}: ${totalLines} lines exceeds short dispatcher limit of 85 lines`);
+  }
   if (!/^## Gotchas\b/m.test(body)) {
     (values.strict ? errors : warnings).push(`${rel}: missing '## Gotchas' section`);
   }
@@ -137,12 +144,67 @@ for (const file of skillFiles) {
     errors.push(`${rel}: contains non-portable absolute path or file:// URI`);
   }
 
+  // Resolve relative links against canonical target directory so junctions work.
+  const realDir = path.dirname(fs.realpathSync(file));
   for (const linkMatch of body.matchAll(/\]\(([^)#\s]+)(?:#[^)]+)?\)/g)) {
     const target = linkMatch[1];
     if (/^(https?:|mailto:)/i.test(target) || target.includes('<')) continue;
-    const resolved = path.resolve(path.dirname(file), target);
+    const resolved = path.resolve(realDir, target);
     if (!fs.existsSync(resolved)) {
       errors.push(`${rel}: broken relative link '${target}'`);
+    }
+  }
+}
+
+// Lint sibling ../workflows/*.md files for frontmatter, line ceilings, portable paths, and valid links.
+let workflowsChecked = 0;
+const workflowsDir = path.resolve(rootDir, '..', 'workflows');
+if (fs.existsSync(workflowsDir) && fs.statSync(workflowsDir).isDirectory()) {
+  const wfFiles = fs.readdirSync(workflowsDir, { withFileTypes: true })
+    .filter(e => e.isFile() && e.name.endsWith('.md'))
+    .map(e => path.join(workflowsDir, e.name))
+    .sort();
+  for (const file of wfFiles) {
+    workflowsChecked++;
+    const rel = path.relative(process.cwd(), file).replace(/\\/g, '/');
+    const stem = path.basename(file, '.md');
+    const content = fs.readFileSync(file, 'utf8');
+    const parsed = parseFrontmatter(content);
+    if (!parsed) {
+      errors.push(`${rel}: workflow missing or malformed YAML frontmatter`);
+      continue;
+    }
+    const { fields, body, totalLines } = parsed;
+    if (!fields.name || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(fields.name)) {
+      errors.push(`${rel}: workflow invalid or missing 'name' field`);
+    } else if (fields.name !== stem) {
+      errors.push(`${rel}: workflow frontmatter name '${fields.name}' does not match filename '${stem}'`);
+    }
+    if (!fields.version || !/^\d+\.\d+\.\d+$/.test(fields.version)) {
+      errors.push(`${rel}: workflow missing or invalid SemVer 'version' (expected X.Y.Z)`);
+    }
+    if (!fields.released || !/^\d{4}-\d{2}-\d{2}$/.test(fields.released)) {
+      errors.push(`${rel}: workflow missing or invalid 'released' date (expected YYYY-MM-DD)`);
+    }
+    if (!fields.description || fields.description.length < 30 || fields.description.length > 1024) {
+      errors.push(`${rel}: workflow 'description' must be between 30 and 1024 characters`);
+    }
+    const lineLimit = /^art-qa-/i.test(stem) ? 90 : 150;
+    if (totalLines > lineLimit) {
+      errors.push(`${rel}: ${totalLines} lines exceeds workflow limit of ${lineLimit} lines`);
+    }
+    if (/\]\(file:\/\/|[A-Za-z]:\\[A-Za-z]/.test(content)) {
+      errors.push(`${rel}: workflow contains non-portable absolute path or file:// URI`);
+    }
+    // Resolve relative links against canonical target directory so junctions work.
+    const realDir = path.dirname(fs.realpathSync(file));
+    for (const linkMatch of body.matchAll(/\]\(([^)#\s]+)(?:#[^)]+)?\)/g)) {
+      const target = linkMatch[1];
+      if (/^(https?:|mailto:)/i.test(target) || target.includes('<')) continue;
+      const resolved = path.resolve(realDir, target);
+      if (!fs.existsSync(resolved)) {
+        errors.push(`${rel}: workflow broken relative link '${target}'`);
+      }
     }
   }
 }
@@ -264,6 +326,7 @@ if (values.json) {
     ok,
     root: rootDir,
     filesChecked,
+    workflowsChecked,
     errorCount: errors.length,
     warningCount: warnings.length,
     ...(values['general-purity'] ? { purityFindings, purityAllowed } : {}),
@@ -273,6 +336,6 @@ if (values.json) {
 } else {
   for (const e of errors) process.stdout.write(`ERROR: ${e}\n`);
   for (const w of warnings) process.stdout.write(`WARN: ${w}\n`);
-  process.stdout.write(`Summary: checked ${filesChecked} SKILL.md files — ${errors.length} error(s), ${warnings.length} warning(s).\n`);
+  process.stdout.write(`Summary: checked ${filesChecked} SKILL.md and ${workflowsChecked} workflow files — ${errors.length} error(s), ${warnings.length} warning(s).\n`);
 }
 process.exit(ok ? 0 : 1);

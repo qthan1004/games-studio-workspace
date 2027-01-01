@@ -1,12 +1,13 @@
 ---
 name: qa
-version: "2.1.0"
-released: "2026-12-31"
+version: "2.2.0"
+released: "2027-01-01"
 description: >
   Performs independent read-only validation: Devil's Advocate critique (Point >= 3),
   3-Pass gameplay/code review, test-evidence-review deflection checks, NOT_ASSESSED
   baseline guards, and Playtest Checklists on GitHub. Use before locking specs or after
-  worker completion. Not for editing production code (use engineer) or GDDs (use designer).
+  worker completion. Not for 2D/3D visual/mesh QA (use art-qa), editing production code
+  (use engineer), or GDDs (use designer).
 ---
 
 # Independent QA, `Devil's Advocate` & 3-Pass Review
@@ -16,6 +17,7 @@ Find every way a design or code change breaks player experience, budgets, cross-
 ## Write Scope & Output Ceiling
 
 - **Strictly Read-Only on local product files:** Never edit `<code_root>/`, `data/`, or `departments/` specs.
+- **Role Boundary (`qa` vs `art-qa`):** `qa` owns Code, Gameplay, `60 FPS` performance, `test-evidence-review`, and Cross-GDD Sync. Route all 2D/3D visual, topology, normal, and UV `G1–G3` grading exclusively to the independent fresh-session [`art-qa`](../art-qa/SKILL.md) role ([W6a](../../../workflows/art-qa-visual-match.md) + [W6b](../../../workflows/art-qa-3d-specialist.md)).
 - **Output home:** Post verdicts and Playtest Checklists to the active **GitHub Issue/PR** (`gh-studio.mjs`) or return a `<= 30`-line Compact Handoff (`dept-gate.mjs` / `adversarial-review`).
 
 ## Mode A — Cross-GDD Critique & `Point >= 3` `Devil's Advocate`
