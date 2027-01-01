@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { measureArtTarget, verifyArtQaReport } from './art-qa-measure.mjs';
+import { lintArtSubmission, measureArtTarget, verifyArtQaReport } from './art-qa-measure.mjs';
 import { checkAssembly, rasterInfo, readGlb } from './check-modular-assembly.mjs';
 import {
   decodeImageDimensions,
@@ -578,13 +578,29 @@ function autoDetectSubmission(assetDir, piece, gate, explicitPath) {
   };
 }
 
-function validateDualTrackQaGate({ workspace, assetDir, gate, effectiveTargetSha256, qcResult, submissionPath, allowOpenBoundary = false }) {
+function validateDualTrackQaGate({
+  workspace,
+  assetDir,
+  gate,
+  effectiveTargetSha256,
+  qcResult,
+  submissionPath,
+  allowOpenBoundary = false,
+  expectedMode = ''
+}) {
   const errors = [];
   let qaJsonPath = null;
   let qaConversationId = '';
   let qaVerdict = null;
   let sessionViolation = false;
   const expectedGate = String(gate || '').trim().toUpperCase();
+  const modeRaw = String(expectedMode || '').trim().toLowerCase();
+  const normalizedExpectedMode = ['2d', '3d'].includes(modeRaw) ? modeRaw : '';
+  const pushUniqueErrors = list => {
+    for (const err of list || []) {
+      if (!errors.includes(err)) errors.push(err);
+    }
+  };
 
   if (!qcResult?.mdPath) {
     return { errors, qaJsonPath, qaConversationId, qaVerdict, sessionViolation };
@@ -608,6 +624,9 @@ function validateDualTrackQaGate({ workspace, assetDir, gate, effectiveTargetSha
 
   if (qaData && qaData.gate !== undefined && String(qaData.gate || '').trim().toUpperCase() !== expectedGate) {
     errors.push(`QA_GATE_MISMATCH: qa.gate '${qaData.gate || 'missing'}' !== expected '${expectedGate}'.`);
+  }
+  if (qaData && normalizedExpectedMode && qaData.mode !== undefined && String(qaData.mode || '').trim().toLowerCase() !== normalizedExpectedMode) {
+    errors.push(`QA_MODE_MISMATCH: qa.mode '${qaData.mode || 'missing'}' !== expected '${normalizedExpectedMode}'.`);
   }
 
   const fileProvQa = readJsonSafe(getQaFileProvenancePath(workspace, qaJsonPath));
@@ -637,10 +656,8 @@ function validateDualTrackQaGate({ workspace, assetDir, gate, effectiveTargetSha
 
   if (qcResult.verdict && qcResult.verdict !== 'PASS') {
     if (submissionPath) {
-      const subDoc = readJsonSafe(submissionPath);
-      if (subDoc && String(subDoc.gate || '').trim().toUpperCase() !== expectedGate) {
-        errors.push(`SUBMISSION_GATE_MISMATCH (submission.gate='${subDoc.gate || 'missing'}' !== expected '${expectedGate}').`);
-      }
+      const subLint = lintArtSubmission(assetDir, submissionPath, { expectedGate, expectedMode: normalizedExpectedMode });
+      if (!subLint.ok) pushUniqueErrors(subLint.errors);
     }
     if (!qcResult.hasFaultTraceLine) {
       errors.push("Non-PASS QC markdown requires '- Trace gốc lỗi:' line.");
@@ -665,9 +682,13 @@ function validateDualTrackQaGate({ workspace, assetDir, gate, effectiveTargetSha
     const measured = measureArtTarget(assetDir, submissionPath, {
       allowOpenBoundary,
       expectedGate,
+      expectedMode: normalizedExpectedMode,
       forceUvScan: expectedGate === 'G2' || expectedGate === 'G3'
     });
-    qaVerdict = verifyArtQaReport(assetDir, submissionPath, qaJsonPath, measured);
+    qaVerdict = verifyArtQaReport(assetDir, submissionPath, qaJsonPath, measured, {
+      expectedGate,
+      expectedMode: normalizedExpectedMode
+    });
     if (effectiveTargetSha256 && qaVerdict.target_sha256 && qaVerdict.target_sha256 !== effectiveTargetSha256) {
       errors.push(`TARGET_SHA256_MISMATCH: submission target '${qaVerdict.target_sha256}' differs from gate target '${effectiveTargetSha256}'.`);
     }
@@ -676,13 +697,11 @@ function validateDualTrackQaGate({ workspace, assetDir, gate, effectiveTargetSha
       errors.push("QC markdown requires '- Giải trình góc nhìn:' when submission declares occluded_inner_wall ROI.");
     }
     if (!qaVerdict.ok) {
-      errors.push(...qaVerdict.errors);
+      pushUniqueErrors(qaVerdict.errors);
     }
   } else if (submissionPath) {
-    const subDoc = readJsonSafe(submissionPath);
-    if (subDoc && String(subDoc.gate || '').trim().toUpperCase() !== expectedGate) {
-      errors.push(`SUBMISSION_GATE_MISMATCH (submission.gate='${subDoc.gate || 'missing'}' !== expected '${expectedGate}').`);
-    }
+    const subLint = lintArtSubmission(assetDir, submissionPath, { expectedGate, expectedMode: normalizedExpectedMode });
+    if (!subLint.ok) pushUniqueErrors(subLint.errors);
   }
 
   return { errors, qaJsonPath, qaConversationId, qaVerdict, sessionViolation };
@@ -1242,7 +1261,8 @@ if (gate === 'G1') {
     effectiveTargetSha256: targetSha256,
     qcResult,
     submissionPath: subAuto.path,
-    allowOpenBoundary: g1OpenSheet
+    allowOpenBoundary: g1OpenSheet,
+    expectedMode: mode
   });
   errors.push(...dualQa.errors);
   if (dualQa.qaConversationId && !dualQa.sessionViolation) {
@@ -1335,6 +1355,9 @@ if (gate === 'G2') {
     outputAndExit({ ok: false, command: 'check', gate: 'G2', status: 'BLOCKED', errors: [`Target file not found: ${values.target}`] }, 1, asJson);
   }
   const mode = String(values.mode || receipt.pieces[piece]?.G1?.mode || (/\.(png|webp)$/i.test(targetPath) ? '2d' : '3d')).toLowerCase();
+  if (!['2d', '3d'].includes(mode)) {
+    outputAndExit({ ok: false, command: 'check', gate: 'G2', status: 'BLOCKED', errors: [`Invalid --mode '${mode}'. Expected 2d or 3d.`] }, 1, asJson);
+  }
   const errors = [];
   const targetBytes = fs.readFileSync(targetPath);
   const targetSha256 = sha256Bytes(targetBytes);
@@ -1380,7 +1403,8 @@ if (gate === 'G2') {
     effectiveTargetSha256: targetSha256,
     qcResult,
     submissionPath: subAuto.path,
-    allowOpenBoundary: g2OpenSheet
+    allowOpenBoundary: g2OpenSheet,
+    expectedMode: mode
   });
   errors.push(...dualQa.errors);
   if (dualQa.qaConversationId && !dualQa.sessionViolation) {
@@ -1542,6 +1566,7 @@ if (gate === 'G3') {
   const g3TargetSha256 = (g3TargetPath && fs.existsSync(g3TargetPath) && fs.statSync(g3TargetPath).isFile())
     ? sha256Bytes(fs.readFileSync(g3TargetPath))
     : '';
+  const expectedMode = receipt.pieces?.[activePiece]?.G1?.mode || (workflow === 'intake-split' ? '2d' : '3d');
   const g3OpenSheet = (workflow === 'hair-npr' && String(receipt.gates?.G0?.hairMethod || '') === 'hair_cards') || Boolean(values['allow-open-boundary']);
   const dualQa = validateDualTrackQaGate({
     workspace,
@@ -1550,7 +1575,8 @@ if (gate === 'G3') {
     effectiveTargetSha256: g3TargetSha256,
     qcResult,
     submissionPath: subAuto.path,
-    allowOpenBoundary: g3OpenSheet
+    allowOpenBoundary: g3OpenSheet,
+    expectedMode
   });
   errors.push(...dualQa.errors);
   if (dualQa.qaConversationId && g3TargetSha256 && !dualQa.sessionViolation) {

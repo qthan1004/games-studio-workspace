@@ -91,12 +91,22 @@ function parseSafeGateToolCommand(cmd) {
   return { scriptName: path.basename(normScript).toLowerCase(), args: tokens.slice(idx + 1) };
 }
 
-function getFlagValue(args, flagName) {
+function getAllFlagValues(args, flagName) {
+  const values = [];
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === flagName && i + 1 < args.length) return args[i + 1];
-    if (args[i].startsWith(`${flagName}=`)) return args[i].slice(flagName.length + 1);
+    const tok = args[i];
+    if (tok === flagName) {
+      if (i + 1 < args.length) {
+        values.push(args[i + 1]);
+        i++;
+      } else {
+        values.push('');
+      }
+    } else if (tok.startsWith(`${flagName}=`)) {
+      values.push(tok.slice(flagName.length + 1));
+    }
   }
-  return '';
+  return values;
 }
 
 function evaluateGateToolForRole(parsed, activeRole) {
@@ -106,9 +116,10 @@ function evaluateGateToolForRole(parsed, activeRole) {
     if (activeRole === 'art-audio') {
       if (sub === 'status') return null;
       if (sub === 'check') {
-        const gate = getFlagValue(args, '--gate').toUpperCase();
-        if (gate === 'G0') return null;
-        return `Art Step Guard: ROLE: art-audio cannot run step-gate.mjs check --gate ${gate || '(missing)'} (Author != Judge; only G0 is allowed).`;
+        const gates = getAllFlagValues(args, '--gate');
+        if (gates.length === 1 && gates[0].toUpperCase() === 'G0') return null;
+        const detail = gates.length === 0 ? '(missing)' : gates.map(g => g || '(missing)').join(', ');
+        return `Art Step Guard: ROLE: art-audio cannot run step-gate.mjs check --gate ${detail} (Author != Judge; only a single --gate G0 is allowed).`;
       }
       if (sub === 'prune-qc' || sub === 'reset-andon') {
         return `Art Step Guard: ROLE: art-audio cannot execute step-gate.mjs ${sub}.`;

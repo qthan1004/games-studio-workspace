@@ -171,12 +171,12 @@ function buildGlbFromArrays({ positions, indices, normals = null, uvs = null, wi
 }
 
 // Build a clean manifold closed box with non-overlapping per-face UVs and optional defects.
-function makeCleanBoxGlb({ flipFirstTri = false, collapsedUvs = false, overlapUvs = false } = {}) {
+function makeCleanBoxGlb({ flipFirstTri = false, collapsedUvs = false, overlapUvs = false, dropLastFace = false } = {}) {
   const c = [
     [-0.02, -0.02, -0.02], [0.02, -0.02, -0.02], [0.02, 0.02, -0.02], [-0.02, 0.02, -0.02],
     [-0.02, -0.02, 0.02], [0.02, -0.02, 0.02], [0.02, 0.02, 0.02], [-0.02, 0.02, 0.02]
   ];
-  const faces = [
+  const allFaces = [
     [0, 3, 2, 1],
     [4, 5, 6, 7],
     [0, 1, 5, 4],
@@ -184,6 +184,7 @@ function makeCleanBoxGlb({ flipFirstTri = false, collapsedUvs = false, overlapUv
     [0, 4, 7, 3],
     [1, 2, 6, 5]
   ];
+  const faces = dropLastFace ? allFaces.slice(0, 5) : allFaces;
   const positions = [];
   const uvs = [];
   const indices = [];
@@ -1506,4 +1507,203 @@ test('Adversarial review regressions: F1 shell bypasses, F2 gate mismatch, F3 ve
   assert.ok(mMissingLint.lint.errors.some(e => /paired_views\[0\].*ref_mask_png file missing/.test(e)));
   assert.ok(mMissingLint.lint.errors.some(e => /paired_views\[0\].*render_mask_png file missing/.test(e)));
   assert.ok(mMissingLint.lint.errors.some(e => /color_swatches\[0\].*image file missing/.test(e)));
+});
+
+test('Adversarial review Round-2 regressions: duplicate --gate bypass, open-boundary override, and G3 mode 2d spoofing', t => {
+  const ws = makeTempDir('gs-adv-r2-');
+  t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
+  const env = { STUDIO_WORKSPACE: ws };
+  const artGuard = path.join(HOOKS_DIR, 'art-step-guard.mjs');
+  const writeGuard = path.join(HOOKS_DIR, 'write-guard.mjs');
+  const artMeasure = path.join(TOOLS_DIR, 'art-qa-measure.mjs');
+  const stepGate = path.join(TOOLS_DIR, 'step-gate.mjs');
+
+  const runAg = (role, CommandLine) => JSON.parse(runNode(artGuard, [], {
+    env,
+    input: JSON.stringify({ cwd: ws, lastUserInput: role ? `ROLE: ${role}` : 'Producer chat', toolCall: { args: { CommandLine } } })
+  }).stdout);
+
+  // Duplicate or dangling --gate flags denied for art-audio; single --gate G0 still allowed.
+  assert.equal(
+    runAg('art-audio', 'node .agent/tools/step-gate.mjs check --workflow modular-3d --gate G0 --asset-dir assets_source/weapons/s1 --piece a').decision,
+    'allow'
+  );
+  assert.equal(
+    runAg('art-audio', 'node .agent/tools/step-gate.mjs check --workflow modular-3d --gate=G0 --asset-dir assets_source/weapons/s1 --piece a').decision,
+    'allow'
+  );
+  for (const blockedGateCmd of [
+    'node .agent/tools/step-gate.mjs check --workflow modular-3d --gate G0 --gate G1 --asset-dir assets_source/weapons/s1 --piece a',
+    'node .agent/tools/step-gate.mjs check --workflow modular-3d --gate=G0 --gate=G2 --asset-dir assets_source/weapons/s1 --piece a',
+    'node .agent/tools/step-gate.mjs check --workflow modular-3d --gate G0 --gate=G3 --asset-dir assets_source/weapons/s1 --piece a',
+    'node .agent/tools/step-gate.mjs check --workflow modular-3d --gate G0 --gate G0 --asset-dir assets_source/weapons/s1 --piece a',
+    'node .agent/tools/step-gate.mjs check --workflow modular-3d --gate G0 --gate',
+    'node .agent/tools/step-gate.mjs check --workflow modular-3d --gate G0 --gate --piece a',
+    'node .agent/tools/step-gate.mjs check --workflow modular-3d --asset-dir assets_source/weapons/s1 --piece a',
+    'git status; node .agent/tools/step-gate.mjs check --workflow modular-3d --gate G0 --gate G1 --asset-dir assets_source/weapons/s1 --piece a'
+  ]) {
+    assert.equal(runAg('art-audio', blockedGateCmd).decision, 'deny', `Expected art-audio deny for: ${blockedGateCmd}`);
+  }
+
+  // Set up clean 3D box and torn 5-face box (boundaryEdges === 4) for open-boundary and mode-spoofing checks.
+  const assetDir = path.join(ws, 'assets_source', 'characters', 'r2_mask');
+  fs.mkdirSync(path.join(assetDir, '2d', 'parts'), { recursive: true });
+  fs.mkdirSync(path.join(assetDir, 'proof'), { recursive: true });
+  fs.mkdirSync(path.join(assetDir, 'qc_evidence'), { recursive: true });
+  const partPng = path.join(assetDir, '2d', 'parts', 'mask.png');
+  fs.writeFileSync(partPng, makeFlatIdPng(64, 64));
+  const p1 = path.join(assetDir, 'proof', 'p1.jpg');
+  const p2 = path.join(assetDir, 'proof', 'p2.jpg');
+  fs.writeFileSync(p1, makeJpeg(64, 64));
+  fs.writeFileSync(p2, makeJpeg(65, 64));
+  const cleanBox = path.join(assetDir, 'clean_box.glb');
+  const tornBox = path.join(assetDir, 'torn_box.glb');
+  fs.writeFileSync(cleanBox, makeCleanBoxGlb());
+  fs.writeFileSync(tornBox, makeCleanBoxGlb({ dropLastFace: true }));
+  const reopenPath = path.join(assetDir, 'reopen.json');
+  fs.writeFileSync(reopenPath, JSON.stringify({ ok: true, tris: 12, materials_ok: true }), 'utf8');
+
+  // Torn 5-face box with submission open-boundary override fails measureArtTarget when allowOpenBoundary is false.
+  const tornSubFlag = createSubmissionBundle(assetDir, {
+    gate: 'G2',
+    workflow: 'character-fit',
+    targetPath: tornBox,
+    extra: { allow_open_boundary: true }
+  });
+  const mTornFlag = measureArtTarget(assetDir, tornSubFlag.subPath, { allowOpenBoundary: false, expectedGate: 'G2', expectedMode: '3d' });
+  assert.equal(mTornFlag.ok, false);
+  assert.equal(mTornFlag.trackB.topology.boundaryEdges, 4);
+  assert.ok(mTornFlag.trackB.vetoes.some(v => /OPEN_BOUNDARY_OVERRIDE_FORBIDDEN/.test(v)));
+  assert.ok(mTornFlag.trackB.vetoes.some(v => /NON_MANIFOLD_MESH_DETECTED/.test(v)));
+
+  const tornSubHair = createSubmissionBundle(assetDir, {
+    gate: 'G3',
+    workflow: 'character-fit',
+    targetPath: tornBox,
+    extra: { hair_method: 'hair_cards' }
+  });
+  const mTornHair = measureArtTarget(assetDir, tornSubHair.subPath, { allowOpenBoundary: false, expectedGate: 'G3', expectedMode: '3d' });
+  assert.equal(mTornHair.ok, false);
+  assert.ok(mTornHair.trackB.vetoes.some(v => /OPEN_BOUNDARY_OVERRIDE_FORBIDDEN/.test(v)));
+  assert.ok(mTornHair.trackB.vetoes.some(v => /NON_MANIFOLD_MESH_DETECTED/.test(v)));
+
+  const stampQa = (convId, mdPath, qaPath) => {
+    for (const fp of [mdPath, qaPath]) {
+      const wg = runNode(writeGuard, [], {
+        env,
+        input: JSON.stringify({ cwd: ws, conversationId: convId, lastUserInput: 'ROLE: art-qa', toolCall: { args: { Path: fp } } })
+      });
+      assert.equal(JSON.parse(wg.stdout).decision, 'allow');
+    }
+  };
+  const mdPath = path.join(assetDir, 'qc_evidence', 'mask_qc.md');
+  const qaPath = path.join(assetDir, 'qc_evidence', 'mask_qc.qa.json');
+  fs.writeFileSync(path.join(assetDir, 'qc_evidence', 'mask_qc.png'), makeFlatIdPng(64, 64));
+  fs.writeFileSync(mdPath, [
+    '# QC R2',
+    '- Kết luận: ĐÚNG',
+    '- Điểm khớp: Track A 97% | Track B 97%',
+    '- Vì sao / Lý do: Khối sạch đúng tỷ lệ.',
+    '- Bước tiếp: CHỜ DUYỆT'
+  ].join('\n') + '\n', 'utf8');
+  const writeQa = ({ gate, targetPath, mode }) => {
+    const payload = {
+      gate,
+      ...(mode !== undefined ? { mode } : {}),
+      verdict: 'PASS',
+      target_sha256: sha256(fs.readFileSync(targetPath)),
+      track_a_visual: { rubric_pct: 97, subscores: { silhouette_proportions: 34, macro_detail_cutouts: 34, color_shading_fidelity: 29 } },
+      track_b_technical: { rubric_pct: 97, subscores: { wireframe_edge_flow: 34, curvature_matcap_rims: 34, normals_uv_socket_hygiene: 29 } }
+    };
+    fs.writeFileSync(qaPath, JSON.stringify(payload, null, 2), 'utf8');
+  };
+
+  // Pass G0 and G1 cleanly with the closed 6-face box.
+  assert.equal(runNode(stepGate, ['check', '--workflow', 'character-fit', '--gate', 'G0', '--asset-dir', assetDir, '--piece', 'mask', '--json'], { env }).status, 0);
+  const subG1 = createSubmissionBundle(assetDir, { gate: 'G1', workflow: 'character-fit', targetPath: cleanBox });
+  writeQa({ gate: 'G1', targetPath: cleanBox, mode: '3d' });
+  stampQa('r2-qa-g1', mdPath, qaPath);
+  let sgRes = runNode(stepGate, [
+    'check', '--workflow', 'character-fit', '--gate', 'G1', '--asset-dir', assetDir, '--piece', 'mask',
+    '--target', cleanBox, '--proof', `${p1},${p2}`, '--submission', subG1.subPath, '--json'
+  ], { env });
+  assert.equal(sgRes.status, 0, sgRes.stdout);
+
+  // G2 rejects torn 5-face box even when submission sets allow_open_boundary: true.
+  writeQa({ gate: 'G2', targetPath: tornBox, mode: '3d' });
+  stampQa('r2-qa-g2-torn', mdPath, qaPath);
+  sgRes = runNode(stepGate, [
+    'check', '--workflow', 'character-fit', '--gate', 'G2', '--asset-dir', assetDir, '--piece', 'mask',
+    '--target', tornBox, '--proof', `${p1},${p2}`, '--submission', tornSubFlag.subPath, '--json'
+  ], { env });
+  assert.equal(sgRes.status, 1);
+  const g2TornErrs = JSON.parse(sgRes.stdout).errors;
+  assert.ok(g2TornErrs.some(e => /OPEN_BOUNDARY_OVERRIDE_FORBIDDEN/.test(e)));
+  assert.ok(g2TornErrs.some(e => /NON_MANIFOLD_MESH_DETECTED/.test(e)));
+
+  // Pass G2 cleanly with the closed 6-face box so G3 can run.
+  const subG2 = createSubmissionBundle(assetDir, { gate: 'G2', workflow: 'character-fit', targetPath: cleanBox });
+  writeQa({ gate: 'G2', targetPath: cleanBox, mode: '3d' });
+  stampQa('r2-qa-g2-clean', mdPath, qaPath);
+  sgRes = runNode(stepGate, [
+    'check', '--workflow', 'character-fit', '--gate', 'G2', '--asset-dir', assetDir, '--piece', 'mask',
+    '--target', cleanBox, '--proof', `${p1},${p2}`, '--submission', subG2.subPath, '--json'
+  ], { env });
+  assert.equal(sgRes.status, 0, sgRes.stdout);
+
+  // G3 rejects torn 5-face box even when submission sets hair_method: 'hair_cards'.
+  writeQa({ gate: 'G3', targetPath: tornBox, mode: '3d' });
+  stampQa('r2-qa-g3-torn', mdPath, qaPath);
+  sgRes = runNode(stepGate, [
+    'check', '--workflow', 'character-fit', '--gate', 'G3', '--asset-dir', assetDir, '--piece', 'mask',
+    '--single-piece-delivery', '--reopen-report', reopenPath, '--submission', tornSubHair.subPath, '--json'
+  ], { env });
+  assert.equal(sgRes.status, 1);
+  const g3TornErrs = JSON.parse(sgRes.stdout).errors;
+  assert.ok(g3TornErrs.some(e => /OPEN_BOUNDARY_OVERRIDE_FORBIDDEN/.test(e)));
+  assert.ok(g3TornErrs.some(e => /NON_MANIFOLD_MESH_DETECTED/.test(e)));
+
+  // Spoofed G3 submission claiming mode: "2d" with 2D PNG target fails measureArtTarget, CLI --mode 3d, and step-gate G3.
+  const vis2d = path.join(assetDir, 'proof', 'spoof_vis2d.jpg');
+  const c1 = path.join(assetDir, 'proof', 'spoof_c1.jpg');
+  const c2 = path.join(assetDir, 'proof', 'spoof_c2.jpg');
+  fs.writeFileSync(vis2d, makeJpeg(512, 256));
+  fs.writeFileSync(c1, makeJpeg(256, 256));
+  fs.writeFileSync(c2, makeJpeg(257, 256));
+  const spoof2dSubPath = path.join(assetDir, 'proof', 'mask_g3_spoof2d.json');
+  fs.writeFileSync(spoof2dSubPath, JSON.stringify({
+    gate: 'G3',
+    workflow: 'character-fit',
+    mode: '2d',
+    piece: 'mask',
+    target_path: '2d/parts/mask.png',
+    target_sha256: sha256(fs.readFileSync(partPng)),
+    visual_sheets: ['proof/spoof_vis2d.jpg'],
+    macro_crops: ['proof/spoof_c1.jpg', 'proof/spoof_c2.jpg']
+  }, null, 2), 'utf8');
+
+  const mSpoof = measureArtTarget(assetDir, spoof2dSubPath, { expectedGate: 'G3', expectedMode: '3d' });
+  assert.equal(mSpoof.ok, false);
+  assert.equal(mSpoof.mode, '3d');
+  assert.ok(mSpoof.lint.errors.some(e => /SUBMISSION_MODE_MISMATCH/.test(e)));
+  assert.ok(mSpoof.lint.errors.some(e => /wireframe_sheet/.test(e)));
+  assert.ok(mSpoof.lint.errors.some(e => /uv_checker_sheet/.test(e)));
+  assert.ok(mSpoof.trackB.vetoes.some(v => /INVALID_TARGET_GLB/.test(v)));
+
+  const cliSpoof = runNode(artMeasure, [
+    'lint-submission', '--asset-dir', assetDir, '--submission', spoof2dSubPath, '--gate', 'G3', '--mode', '3d', '--json'
+  ], { env });
+  assert.equal(cliSpoof.status, 1);
+  assert.ok(JSON.parse(cliSpoof.stdout).errors.some(e => /SUBMISSION_MODE_MISMATCH/.test(e)));
+
+  writeQa({ gate: 'G3', targetPath: partPng, mode: '2d' });
+  stampQa('r2-qa-g3-spoof2d', mdPath, qaPath);
+  sgRes = runNode(stepGate, [
+    'check', '--workflow', 'character-fit', '--gate', 'G3', '--asset-dir', assetDir, '--piece', 'mask',
+    '--single-piece-delivery', '--reopen-report', reopenPath, '--submission', spoof2dSubPath, '--json'
+  ], { env });
+  assert.equal(sgRes.status, 1);
+  const g3SpoofErrs = JSON.parse(sgRes.stdout).errors;
+  assert.ok(g3SpoofErrs.some(e => /SUBMISSION_MODE_MISMATCH/.test(e)));
+  assert.ok(g3SpoofErrs.some(e => /QA_MODE_MISMATCH/.test(e)));
 });

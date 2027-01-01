@@ -9,9 +9,9 @@ import { readGlb } from './check-modular-assembly.mjs';
 import { decodeImageDimensions, validateQcPair } from './lib/studio-gates.mjs';
 
 const USAGE = `Usage:
-  node art-qa-measure.mjs lint-submission --asset-dir <dir> --submission <json> [--json]
-  node art-qa-measure.mjs measure --asset-dir <dir> --submission <json> [--out-stem <stem>] [--json]
-  node art-qa-measure.mjs verify-report --asset-dir <dir> --submission <json> --qa-json|--qa-report <qa.json> [--qc-md <qc.md>] [--json]
+  node art-qa-measure.mjs lint-submission --asset-dir <dir> --submission <json> [--gate <G1|G2|G3>] [--mode <2d|3d>] [--json]
+  node art-qa-measure.mjs measure --asset-dir <dir> --submission <json> [--gate <G1|G2|G3>] [--mode <2d|3d>] [--out-stem <stem>] [--json]
+  node art-qa-measure.mjs verify-report --asset-dir <dir> --submission <json> --qa-json|--qa-report <qa.json> [--gate <G1|G2|G3>] [--mode <2d|3d>] [--qc-md <qc.md>] [--json]
 `;
 
 const PNG_SIG = '89504e470d0a1a0a';
@@ -320,6 +320,8 @@ export function lintArtSubmission(assetDir, submissionPath, opts = {}) {
   const resolvedDir = path.resolve(assetDir);
   const expectedGateRaw = opts?.expectedGate ? String(opts.expectedGate).trim().toUpperCase() : '';
   const expectedGate = ['G1', 'G2', 'G3'].includes(expectedGateRaw) ? expectedGateRaw : '';
+  const expectedModeRaw = opts?.expectedMode ? String(opts.expectedMode).trim().toLowerCase() : '';
+  const expectedMode = ['2d', '3d'].includes(expectedModeRaw) ? expectedModeRaw : '';
   const errors = [];
   const warnings = [];
   const checkedFiles = [];
@@ -331,7 +333,7 @@ export function lintArtSubmission(assetDir, submissionPath, opts = {}) {
   } catch (err) {
     return {
       ok: false,
-      mode: 'unknown',
+      mode: expectedMode || 'unknown',
       gate: expectedGate || 'G1',
       targetPath: '',
       targetSha256: '',
@@ -349,7 +351,11 @@ export function lintArtSubmission(assetDir, submissionPath, opts = {}) {
   const effectiveGate = expectedGate || declaredGate || 'G1';
   const targetRaw = String(submission.target_path || '').trim();
   const targetPath = targetRaw ? resolveMaybeRelative(resolvedDir, targetRaw) : '';
-  const mode = String(submission.mode || (/\.(png|webp)$/i.test(targetPath) ? '2d' : '3d')).toLowerCase();
+  const declaredMode = String(submission.mode || (/\.(png|webp)$/i.test(targetPath) ? '2d' : '3d')).trim().toLowerCase();
+  if (expectedMode && declaredMode !== expectedMode) {
+    errors.push(`SUBMISSION_MODE_MISMATCH (submission.mode='${declaredMode || 'missing'}' !== expected '${expectedMode}').`);
+  }
+  const mode = expectedMode || declaredMode;
   let actualSha = '';
 
   if (!targetPath || !fs.existsSync(targetPath) || !fs.statSync(targetPath).isFile()) {
@@ -1558,128 +1564,141 @@ export function measureArtTarget(assetDir, submissionPath, opts = {}) {
       ? 'organic_subd'
       : String(submission.surface_class || (forceOrganic ? 'organic_subd' : 'hard_surface'));
 
+    const submissionRequestsOpenBoundary = submission.allow_open_boundary === true ||
+      String(submission.hair_method || '').toLowerCase() === 'hair_cards';
+    // Treat explicit caller open-boundary flag as authoritative over submission fields.
+    const allowOpenBoundary = typeof opts.allowOpenBoundary === 'boolean'
+      ? opts.allowOpenBoundary
+      : Boolean(submission.allow_open_boundary || String(submission.hair_method || '').toLowerCase() === 'hair_cards');
+    if (opts.allowOpenBoundary === false && submissionRequestsOpenBoundary) {
+      vetoesB.push('HARD_VETO: OPEN_BOUNDARY_OVERRIDE_FORBIDDEN');
+      scoreB -= 30;
+    }
+
     if (lint.targetPath && fs.existsSync(lint.targetPath)) {
       const checkUv = gate === 'G2' || gate === 'G3' || Boolean(opts.forceUvScan);
-      const allowOpenBoundary = Boolean(
-        submission.allow_open_boundary ||
-        submission.hair_method === 'hair_cards' ||
-        opts.allowOpenBoundary
-      );
-      glbForensics = analyzeGlbForensics(fs.readFileSync(lint.targetPath), {
-        surfaceClass,
-        allowOpenBoundary,
-        checkUv,
-        allowMirroredUv: Boolean(submission.allow_mirrored_uv)
-      });
-
-      if (glbForensics.nonManifoldEdges > 0) {
-        vetoesB.push(`HARD_VETO: NON_MANIFOLD_MESH_DETECTED (edges=${glbForensics.nonManifoldEdges})`);
-        scoreB -= Math.min(35, 10 + glbForensics.nonManifoldEdges * 0.5);
-      }
-      if (glbForensics.windingFlips > 0) {
-        vetoesB.push(`HARD_VETO: FLIPPED_WINDING_DETECTED (flips=${glbForensics.windingFlips})`);
-        scoreB -= 30;
-      }
-      if (glbForensics.degenerateTris > 0) {
-        scoreB -= Math.min(20, glbForensics.degenerateTris * 2);
-      }
-      if (glbForensics.sliverRatio > 0.01) {
-        scoreB -= Math.min(15, (glbForensics.sliverRatio - 0.01) * 150);
-      }
-      if (glbForensics.nonUniformScaleNodes > 0) {
-        scoreB -= Math.min(15, glbForensics.nonUniformScaleNodes * 5);
-      }
-      if (surfaceClass === 'organic_subd' && glbForensics.foldsGt125 > 0) {
-        vetoesB.push(`HARD_VETO: RAZOR_FOLD_SPUR_DETECTED (foldsGt125=${glbForensics.foldsGt125})`);
-        scoreB -= Math.min(35, 10 + glbForensics.foldsGt125 * 0.5);
-      } else if (surfaceClass === 'hard_surface' && glbForensics.foldsGt172 > 0) {
-        vetoesB.push(`HARD_VETO: RAZOR_FOLD_SPUR_DETECTED (foldsGt172=${glbForensics.foldsGt172})`);
-        scoreB -= Math.min(35, 10 + glbForensics.foldsGt172 * 1.5);
-      }
-      if (glbForensics.oscillationRatio > 0.02) {
-        scoreB -= (glbForensics.oscillationRatio - 0.01) * 400;
-      }
-      if (glbForensics.normalForensics.creasedMaskedEdges >= 10 && glbForensics.normalForensics.normalDeviatedRatio > 0.01) {
-        vetoesB.push(`HARD_VETO: NORMAL_MASKING_CHEAT_DETECTED (creasedMasked=${glbForensics.normalForensics.creasedMaskedEdges}, devRatio=${glbForensics.normalForensics.normalDeviatedRatio})`);
-        scoreB -= 30;
+      try {
+        glbForensics = analyzeGlbForensics(fs.readFileSync(lint.targetPath), {
+          surfaceClass,
+          allowOpenBoundary,
+          checkUv,
+          allowMirroredUv: Boolean(submission.allow_mirrored_uv)
+        });
+      } catch (err) {
+        vetoesB.push(`HARD_VETO: INVALID_TARGET_GLB (${err.message})`);
+        scoreB = 0;
       }
 
-      if (submission.topology_dump) {
-        const dumpAbs = resolveMaybeRelative(resolvedDir, submission.topology_dump);
-        if (fs.existsSync(dumpAbs)) {
-          const dump = JSON.parse(fs.readFileSync(dumpAbs, 'utf8'));
-          const quadFaces = Number(dump.quad_faces ?? dump.quads ?? 0);
-          const triFaces = Number(dump.tri_faces ?? dump.tris ?? 0);
-          const ngonFaces = Number(dump.ngon_faces ?? dump.ngons ?? 0);
-          const looseVerts = Number(dump.loose_verts ?? 0);
-          const looseEdges = Number(dump.loose_edges ?? 0);
-          const interiorFaces = Number(dump.interior_faces ?? 0);
-          const poleValence6Plus = Number(dump.pole_valence_6plus ?? dump.high_poles ?? 0);
-          const nonUniformScales = Number(
-            dump.non_uniform_scale_nodes ??
-            (Array.isArray(dump.non_uniform_scale_objects)
-              ? dump.non_uniform_scale_objects.length
-              : (dump.non_uniform_scales ?? 0))
-          );
-
-          const expectedTris = 2 * quadFaces + triFaces;
-          const totalFaces = quadFaces + triFaces + ngonFaces;
-          const quadRatio = totalFaces > 0 ? quadFaces / totalFaces : 0;
-          if (expectedTris !== glbForensics.totalTris) {
-            vetoesB.push(`HARD_VETO: TOPOLOGY_DUMP_MISMATCH (2*${quadFaces}+${triFaces}=${expectedTris} !== GLB ${glbForensics.totalTris})`);
-            scoreB -= 30;
-          }
-          if (ngonFaces > 0) {
-            vetoesB.push(`HARD_VETO: NGON_FACES_DETECTED (ngon_faces=${ngonFaces})`);
-            scoreB -= 20;
-          }
-          if (quadRatio < 0.85 && (submission.topology_contract === 'subd_quad' || surfaceClass === 'organic_subd')) {
-            vetoesB.push(`HARD_VETO: UNAUTHORIZED_TRI_SOUP (quad_ratio=${quadRatio.toFixed(3)} < 0.85)`);
-            scoreB -= 30;
-          }
-          if (looseVerts > 0 || looseEdges > 0) {
-            scoreB -= Math.min(15, (looseVerts + looseEdges) * 2);
-          }
-          if (interiorFaces > 0) {
-            scoreB -= Math.min(20, interiorFaces * 3);
-          }
-          if (nonUniformScales > 0) {
-            scoreB -= Math.min(15, nonUniformScales * 5);
-          }
-          const poleRatio = poleValence6Plus / Math.max(1, glbForensics.weldedVertices);
-          if (poleRatio > 0.05) {
-            scoreB -= Math.min(15, (poleRatio - 0.05) * 100);
-          }
-          topologyDumpReport = {
-            quadFaces,
-            triFaces,
-            ngonFaces,
-            quadRatio: Number(quadRatio.toFixed(4)),
-            looseVerts,
-            looseEdges,
-            interiorFaces,
-            nonUniformScales,
-            poleValence6Plus,
-            poleRatio: Number(poleRatio.toFixed(4))
-          };
+      if (glbForensics) {
+        if (glbForensics.nonManifoldEdges > 0) {
+          vetoesB.push(`HARD_VETO: NON_MANIFOLD_MESH_DETECTED (edges=${glbForensics.nonManifoldEdges})`);
+          scoreB -= Math.min(35, 10 + glbForensics.nonManifoldEdges * 0.5);
         }
-      }
-
-      if (glbForensics.uv) {
-        if (!glbForensics.uv.hasAllUvs) {
-          vetoesB.push('HARD_VETO: UV_MISSING_TEXCOORD_0');
+        if (glbForensics.windingFlips > 0) {
+          vetoesB.push(`HARD_VETO: FLIPPED_WINDING_DETECTED (flips=${glbForensics.windingFlips})`);
           scoreB -= 30;
         }
-        if (glbForensics.uv.collapsedRatio > 0.005) {
-          vetoesB.push(`HARD_VETO: UV_COLLAPSED_TRIANGLES (ratio=${glbForensics.uv.collapsedRatio})`);
-          scoreB -= 25;
+        if (glbForensics.degenerateTris > 0) {
+          scoreB -= Math.min(20, glbForensics.degenerateTris * 2);
         }
-        if (glbForensics.uv.overlapPct > 1.0 && !glbForensics.uv.allowMirroredUv) {
-          vetoesB.push(`HARD_VETO: UV_OVERLAP_DETECTED (overlapPct=${glbForensics.uv.overlapPct}%)`);
-          scoreB -= 25;
+        if (glbForensics.sliverRatio > 0.01) {
+          scoreB -= Math.min(15, (glbForensics.sliverRatio - 0.01) * 150);
         }
-        if (glbForensics.uv.texelDensityLogStd > 0.75) {
-          scoreB -= Math.min(12, (glbForensics.uv.texelDensityLogStd - 0.75) * 10);
+        if (glbForensics.nonUniformScaleNodes > 0) {
+          scoreB -= Math.min(15, glbForensics.nonUniformScaleNodes * 5);
+        }
+        if (surfaceClass === 'organic_subd' && glbForensics.foldsGt125 > 0) {
+          vetoesB.push(`HARD_VETO: RAZOR_FOLD_SPUR_DETECTED (foldsGt125=${glbForensics.foldsGt125})`);
+          scoreB -= Math.min(35, 10 + glbForensics.foldsGt125 * 0.5);
+        } else if (surfaceClass === 'hard_surface' && glbForensics.foldsGt172 > 0) {
+          vetoesB.push(`HARD_VETO: RAZOR_FOLD_SPUR_DETECTED (foldsGt172=${glbForensics.foldsGt172})`);
+          scoreB -= Math.min(35, 10 + glbForensics.foldsGt172 * 1.5);
+        }
+        if (glbForensics.oscillationRatio > 0.02) {
+          scoreB -= (glbForensics.oscillationRatio - 0.01) * 400;
+        }
+        if (glbForensics.normalForensics.creasedMaskedEdges >= 10 && glbForensics.normalForensics.normalDeviatedRatio > 0.01) {
+          vetoesB.push(`HARD_VETO: NORMAL_MASKING_CHEAT_DETECTED (creasedMasked=${glbForensics.normalForensics.creasedMaskedEdges}, devRatio=${glbForensics.normalForensics.normalDeviatedRatio})`);
+          scoreB -= 30;
+        }
+
+        if (submission.topology_dump) {
+          const dumpAbs = resolveMaybeRelative(resolvedDir, submission.topology_dump);
+          if (fs.existsSync(dumpAbs)) {
+            const dump = JSON.parse(fs.readFileSync(dumpAbs, 'utf8'));
+            const quadFaces = Number(dump.quad_faces ?? dump.quads ?? 0);
+            const triFaces = Number(dump.tri_faces ?? dump.tris ?? 0);
+            const ngonFaces = Number(dump.ngon_faces ?? dump.ngons ?? 0);
+            const looseVerts = Number(dump.loose_verts ?? 0);
+            const looseEdges = Number(dump.loose_edges ?? 0);
+            const interiorFaces = Number(dump.interior_faces ?? 0);
+            const poleValence6Plus = Number(dump.pole_valence_6plus ?? dump.high_poles ?? 0);
+            const nonUniformScales = Number(
+              dump.non_uniform_scale_nodes ??
+              (Array.isArray(dump.non_uniform_scale_objects)
+                ? dump.non_uniform_scale_objects.length
+                : (dump.non_uniform_scales ?? 0))
+            );
+
+            const expectedTris = 2 * quadFaces + triFaces;
+            const totalFaces = quadFaces + triFaces + ngonFaces;
+            const quadRatio = totalFaces > 0 ? quadFaces / totalFaces : 0;
+            if (expectedTris !== glbForensics.totalTris) {
+              vetoesB.push(`HARD_VETO: TOPOLOGY_DUMP_MISMATCH (2*${quadFaces}+${triFaces}=${expectedTris} !== GLB ${glbForensics.totalTris})`);
+              scoreB -= 30;
+            }
+            if (ngonFaces > 0) {
+              vetoesB.push(`HARD_VETO: NGON_FACES_DETECTED (ngon_faces=${ngonFaces})`);
+              scoreB -= 20;
+            }
+            if (quadRatio < 0.85 && (submission.topology_contract === 'subd_quad' || surfaceClass === 'organic_subd')) {
+              vetoesB.push(`HARD_VETO: UNAUTHORIZED_TRI_SOUP (quad_ratio=${quadRatio.toFixed(3)} < 0.85)`);
+              scoreB -= 30;
+            }
+            if (looseVerts > 0 || looseEdges > 0) {
+              scoreB -= Math.min(15, (looseVerts + looseEdges) * 2);
+            }
+            if (interiorFaces > 0) {
+              scoreB -= Math.min(20, interiorFaces * 3);
+            }
+            if (nonUniformScales > 0) {
+              scoreB -= Math.min(15, nonUniformScales * 5);
+            }
+            const poleRatio = poleValence6Plus / Math.max(1, glbForensics.weldedVertices);
+            if (poleRatio > 0.05) {
+              scoreB -= Math.min(15, (poleRatio - 0.05) * 100);
+            }
+            topologyDumpReport = {
+              quadFaces,
+              triFaces,
+              ngonFaces,
+              quadRatio: Number(quadRatio.toFixed(4)),
+              looseVerts,
+              looseEdges,
+              interiorFaces,
+              nonUniformScales,
+              poleValence6Plus,
+              poleRatio: Number(poleRatio.toFixed(4))
+            };
+          }
+        }
+
+        if (glbForensics.uv) {
+          if (!glbForensics.uv.hasAllUvs) {
+            vetoesB.push('HARD_VETO: UV_MISSING_TEXCOORD_0');
+            scoreB -= 30;
+          }
+          if (glbForensics.uv.collapsedRatio > 0.005) {
+            vetoesB.push(`HARD_VETO: UV_COLLAPSED_TRIANGLES (ratio=${glbForensics.uv.collapsedRatio})`);
+            scoreB -= 25;
+          }
+          if (glbForensics.uv.overlapPct > 1.0 && !glbForensics.uv.allowMirroredUv) {
+            vetoesB.push(`HARD_VETO: UV_OVERLAP_DETECTED (overlapPct=${glbForensics.uv.overlapPct}%)`);
+            scoreB -= 25;
+          }
+          if (glbForensics.uv.texelDensityLogStd > 0.75) {
+            scoreB -= Math.min(12, (glbForensics.uv.texelDensityLogStd - 0.75) * 10);
+          }
         }
       }
     } else {
@@ -1809,6 +1828,11 @@ export function verifyArtQaReport(assetDir, submissionPath, qaReportPath, measur
   if (expectedGate && qa.gate !== undefined && String(qa.gate || '').trim().toUpperCase() !== expectedGate) {
     errors.push(`QA_GATE_MISMATCH: qa.gate '${qa.gate || 'missing'}' !== expected '${expectedGate}'.`);
   }
+  const expectedModeRaw = opts?.expectedMode ? String(opts.expectedMode).trim().toLowerCase() : '';
+  const expectedMode = ['2d', '3d'].includes(expectedModeRaw) ? expectedModeRaw : '';
+  if (expectedMode && qa.mode !== undefined && String(qa.mode || '').trim().toLowerCase() !== expectedMode) {
+    errors.push(`QA_MODE_MISMATCH: qa.mode '${qa.mode || 'missing'}' !== expected '${expectedMode}'.`);
+  }
 
   const qaVerdictStr = String(qa.verdict ?? '').trim().toUpperCase();
   if (qaVerdictStr !== 'PASS') {
@@ -1903,6 +1927,7 @@ if (isDirectRun) {
       'asset-dir': { type: 'string' },
       submission: { type: 'string' },
       gate: { type: 'string' },
+      mode: { type: 'string' },
       'qa-report': { type: 'string' },
       'qa-json': { type: 'string' },
       'qc-md': { type: 'string' },
@@ -1928,18 +1953,23 @@ if (isDirectRun) {
   }
 
   const expectedGate = values.gate ? String(values.gate).trim().toUpperCase() : '';
+  const expectedMode = values.mode ? String(values.mode).trim().toLowerCase() : '';
+  if (expectedMode && !['2d', '3d'].includes(expectedMode)) {
+    process.stderr.write(`ERROR: Invalid --mode '${values.mode}'. Expected 2d or 3d.\n`);
+    process.exit(2);
+  }
   let result;
   if (sub === 'lint-submission') {
-    result = lintArtSubmission(values['asset-dir'], values.submission, { expectedGate });
+    result = lintArtSubmission(values['asset-dir'], values.submission, { expectedGate, expectedMode });
   } else if (sub === 'measure') {
-    result = measureArtTarget(values['asset-dir'], values.submission, { outStem: values['out-stem'] || '', expectedGate });
+    result = measureArtTarget(values['asset-dir'], values.submission, { outStem: values['out-stem'] || '', expectedGate, expectedMode });
   } else {
     const qaPath = values['qa-json'] || values['qa-report'];
     if (!qaPath) {
       process.stderr.write('ERROR: verify-report requires --qa-json (or --qa-report) <qa.json>.\n');
       process.exit(2);
     }
-    result = verifyArtQaReport(values['asset-dir'], values.submission, qaPath, null, { expectedGate });
+    result = verifyArtQaReport(values['asset-dir'], values.submission, qaPath, null, { expectedGate, expectedMode });
     if (values['qc-md']) {
       const qcAbs = resolveMaybeRelative(path.resolve(values['asset-dir']), values['qc-md']);
       const qcResult = validateQcPair(qcAbs);
