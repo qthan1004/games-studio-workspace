@@ -5,7 +5,7 @@ documents/*/
 !/Artist-lab/skills-lab/
 
 # Local reference material & cloned external skill catalogs
-References/
+/References/
 
 # Optional local Obsidian vault (uses directory junctions into Projects/*/departments)
 StudioVault/

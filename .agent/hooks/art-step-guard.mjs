@@ -1,0 +1,299 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+import { readStepGateReceipt, resolveWorkspace } from '../tools/lib/studio-gates.mjs';
+
+const SAFE_WORKING_SUBDIRS = new Set(['parts', 'generators', 'sculpt', 'reference_fit', 'proof', 'qc_evidence']);
+const GATE_SEG_RE = /^(?:assembled|showcase)$/i;
+const LAB_EXEMPT_SEG_RE = /^_(?:smoke_outputs|legacy_diagnostics)$/i;
+const LAB_EXEMPT_MARKERS = ['.step-gate-exempt', 'run_lab_selftest.mjs'];
+const VISUAL_ART_EXT_RE = /\.(?:glb|gltf|fbx|vrm|obj|png|webp|jpg|jpeg)$/i;
+const ART_CATEGORIES = new Set([
+  'weapons', 'armor', 'props', 'characters', 'creatures',
+  'hair', 'sprites', 'portraits', 'icons', 'environment', 'vfx'
+]);
+const SRC_ASSETS_RE = /(?:^|\/)src\/assets\//i;
+const RUNTIME_BASE_RE = /^(.*?)\/(public\/assets|assets|Content)\/([^/]+)\/(.+)$/i;
+const SHELL_META_RE = /[\r\n;|&><`]|(?:\$\()/;
+const GATE_SCRIPT_RE = /(?:^|\/)\.agent\/tools\/(?:step-gate|dept-gate|check-modular-assembly)\.mjs$/i;
+const READ_ONLY_CMDS = new Set(['get-content', 'get-childitem', 'select-string', 'test-path', 'ls', 'cat', 'rg', 'dir']);
+const READ_ONLY_GIT_SUBS = new Set(['status', 'diff', 'log', 'show']);
+
+function respond(obj) {
+  process.stdout.write(JSON.stringify(obj));
+  process.exit(0);
+}
+
+function tokenizeSimpleCommand(seg) {
+  const tokens = [];
+  let cur = '';
+  let quote = '';
+  for (let i = 0; i < seg.length; i++) {
+    const ch = seg[i];
+    if (quote) {
+      if (ch === quote) quote = '';
+      else cur += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (cur) {
+        tokens.push(cur);
+        cur = '';
+      }
+      continue;
+    }
+    cur += ch;
+  }
+  if (quote) return null;
+  if (cur) tokens.push(cur);
+  return tokens;
+}
+
+function isSafeGateToolCommand(cmd) {
+  const trimmed = String(cmd || '').trim();
+  if (!trimmed || SHELL_META_RE.test(trimmed)) return false;
+  const tokens = tokenizeSimpleCommand(trimmed);
+  if (!tokens || tokens.length < 2) return false;
+  const exe = path.basename(tokens[0]).toLowerCase();
+  if (exe !== 'node' && exe !== 'node.exe') return false;
+  let idx = 1;
+  while (idx < tokens.length && tokens[idx].startsWith('-')) {
+    if (tokens[idx] === '--no-warnings') idx++;
+    else return false;
+  }
+  if (idx >= tokens.length) return false;
+  return GATE_SCRIPT_RE.test(tokens[idx].replace(/\\/g, '/'));
+}
+
+function isSafeReadOnlyCommand(cmd) {
+  const trimmed = String(cmd || '').trim();
+  if (!trimmed || SHELL_META_RE.test(trimmed)) return false;
+  const tokens = tokenizeSimpleCommand(trimmed);
+  if (!tokens || tokens.length === 0) return false;
+  const bin = path.basename(tokens[0]).toLowerCase().replace(/\.exe$/, '');
+  if (bin === 'git') {
+    let idx = 1;
+    while (idx < tokens.length && tokens[idx].startsWith('-')) {
+      const flag = tokens[idx];
+      if (flag === '--no-pager' || flag === '--literal-pathspecs' || /^--(?:git-dir|work-tree)=/i.test(flag)) {
+        idx++;
+      } else if (flag === '-C' && idx + 1 < tokens.length) {
+        idx += 2;
+      } else {
+        return false;
+      }
+    }
+    const sub = (tokens[idx] || '').toLowerCase();
+    if (!READ_ONLY_GIT_SUBS.has(sub)) return false;
+    return !tokens.slice(idx + 1).some(t => /^--output(?:=|$)/i.test(t));
+  }
+  if (READ_ONLY_CMDS.has(bin)) {
+    if (bin === 'rg' && tokens.slice(1).some(t => /^--pre(?:-glob)?(?:=|$)/i.test(t))) return false;
+    return true;
+  }
+  return false;
+}
+
+function splitCommandSegments(cmd) {
+  const segments = [];
+  let cur = '';
+  let quote = '';
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    if (quote) {
+      cur += ch;
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === '\r' || ch === '\n' || ch === ';') {
+      if (cur.trim()) segments.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    if ((ch === '&' && cmd[i + 1] === '&') || (ch === '|' && cmd[i + 1] === '|')) {
+      if (cur.trim()) segments.push(cur.trim());
+      cur = '';
+      i++;
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) segments.push(cur.trim());
+  return segments;
+}
+
+function extractSegmentPaths(seg) {
+  const candidates = new Set();
+  for (const m of seg.matchAll(/"([^"]+)"/g)) {
+    const val = m[1].trim();
+    if (val) {
+      candidates.add(val);
+      for (const inner of val.matchAll(/'([^']+)'/g)) {
+        if (inner[1].trim()) candidates.add(inner[1].trim());
+      }
+    }
+  }
+  for (const m of seg.matchAll(/'([^']+)'/g)) {
+    const val = m[1].trim();
+    if (val) {
+      candidates.add(val);
+      for (const inner of val.matchAll(/"([^"]+)"/g)) {
+        if (inner[1].trim()) candidates.add(inner[1].trim());
+      }
+    }
+  }
+  for (const rawTok of seg.split(/[\s"'`(),;=<>{}[\]]+/)) {
+    const tok = rawTok.replace(/^[\\]+|[\\]+$/g, '');
+    if (tok) candidates.add(tok);
+  }
+  return [...candidates].filter(c => /(?:assembled|showcase|(?:^|[\\/])(?:assets|Content)[\\/])/i.test(c));
+}
+
+function extractCommandPaths(cmd) {
+  const out = new Set();
+  for (const seg of splitCommandSegments(cmd)) {
+    if (isSafeReadOnlyCommand(seg)) continue;
+    for (const candidate of extractSegmentPaths(seg)) out.add(candidate);
+  }
+  return [...out];
+}
+
+function hasExistingDir(dirPath) {
+  try {
+    return fs.existsSync(dirPath) && fs.statSync(dirPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function hasLabExemptAncestor(labRoot, assetDir, relSegments) {
+  if (relSegments.some(seg => LAB_EXEMPT_SEG_RE.test(seg))) return true;
+  const resolvedRoot = path.resolve(labRoot);
+  let cur = path.resolve(assetDir);
+  while (true) {
+    const rel = path.relative(resolvedRoot, cur);
+    if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) break;
+    for (const marker of LAB_EXEMPT_MARKERS) {
+      if (fs.existsSync(path.join(cur, marker))) return true;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return false;
+}
+
+function findGatedAssetTarget(normPath, workspace) {
+  const srcMatch = normPath.match(/^(.*\/assets_source\/[^/]+\/[^/]+)\/(.+)$/i);
+  if (srcMatch) {
+    const assetDir = srcMatch[1];
+    const relSegs = srcMatch[2].split('/').filter(Boolean);
+    const gateIdx = relSegs.findIndex(seg => GATE_SEG_RE.test(seg));
+    if (gateIdx < 0) return null;
+    if (relSegs.slice(0, gateIdx).some(seg => SAFE_WORKING_SUBDIRS.has(seg.toLowerCase()))) return null;
+    return { kind: 'assets_source', assetDir };
+  }
+
+  const labMatch = normPath.match(/^(.*\/Artist-lab)\/(.+)$/i);
+  if (labMatch) {
+    const labRoot = labMatch[1];
+    const relSegs = labMatch[2].split('/').filter(Boolean);
+    const gateIdx = relSegs.findIndex(seg => GATE_SEG_RE.test(seg));
+    if (gateIdx < 1) return null;
+    const prefixSegs = relSegs.slice(0, gateIdx);
+    if (prefixSegs.some(seg => SAFE_WORKING_SUBDIRS.has(seg.toLowerCase()))) return null;
+    const assetEndIdx = (gateIdx >= 2 && /^(?:2d|3d)$/i.test(relSegs[gateIdx - 1])) ? gateIdx - 1 : gateIdx;
+    const assetDir = `${labRoot}/${relSegs.slice(0, assetEndIdx).join('/')}`;
+    return { kind: 'artist_lab', labRoot, assetDir, prefixSegs };
+  }
+
+  if (/\/(?:assets_source|node_modules|dist|\.git)\//i.test(normPath)) return null;
+  if (SRC_ASSETS_RE.test(normPath)) return null;
+  const rtMatch = normPath.match(RUNTIME_BASE_RE);
+  if (rtMatch) {
+    const root = rtMatch[1] || '';
+    const runtimeBase = rtMatch[2];
+    const category = rtMatch[3];
+    const restSegs = rtMatch[4].split('/').filter(Boolean);
+    if (restSegs.length === 0) return null;
+    const fileName = restSegs[restSegs.length - 1];
+    const id = restSegs.length === 1 ? path.parse(fileName).name : restSegs[0];
+    if (!id) return null;
+    const assetDir = `${root}/assets_source/${category}/${id}`;
+    const fallbackDir = `${root}/${runtimeBase}/${category}/${id}`;
+    const isVisualExt = VISUAL_ART_EXT_RE.test(fileName);
+    const isArtCategory = ART_CATEGORIES.has(category.toLowerCase());
+    const hasSourceMatch = hasExistingDir(assetDir) || Boolean(readStepGateReceipt(workspace, assetDir));
+    if ((isVisualExt && isArtCategory) || hasSourceMatch) {
+      return { kind: 'runtime_export', assetDir, fallbackDir };
+    }
+  }
+  return null;
+}
+
+let raw = '';
+const timer = setTimeout(() => respond({ decision: 'allow' }), 4000);
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', chunk => { raw += chunk; });
+process.stdin.on('error', () => { clearTimeout(timer); respond({ decision: 'allow' }); });
+process.stdin.on('end', () => {
+  clearTimeout(timer);
+  try {
+    const payload = raw.trim() ? JSON.parse(raw) : {};
+    const args = payload?.toolCall?.args || payload?.tool_input || {};
+    const cwd = payload?.cwd || process.cwd();
+    const workspace = resolveWorkspace();
+
+    const targets = [];
+    const fileTarget = args.Path || args.TargetFile || args.file_path || args.target_file || args.path || '';
+    if (typeof fileTarget === 'string' && fileTarget.trim()) {
+      targets.push(fileTarget.trim());
+    }
+    const cmdLine = args.CommandLine || args.command || '';
+    if (typeof cmdLine === 'string' && cmdLine.trim()) {
+      if (isSafeGateToolCommand(cmdLine) || isSafeReadOnlyCommand(cmdLine)) {
+        return respond({ decision: 'allow' });
+      }
+      targets.push(...extractCommandPaths(cmdLine));
+    }
+
+    for (const candidate of targets) {
+      const absPath = path.resolve(cwd, candidate);
+      const normPath = absPath.replace(/\\/g, '/');
+      const match = findGatedAssetTarget(normPath, workspace);
+      if (!match) continue;
+
+      let receipt = readStepGateReceipt(workspace, match.assetDir);
+      if (!receipt && match.fallbackDir) {
+        receipt = readStepGateReceipt(workspace, match.fallbackDir);
+      }
+
+      if (match.kind === 'artist_lab' && !receipt && hasLabExemptAncestor(match.labRoot, match.assetDir, match.prefixSegs)) {
+        continue;
+      }
+
+      const g0 = receipt?.gates?.G0?.status || 'MISSING';
+      const g1 = receipt?.gates?.G1?.status || 'MISSING';
+      if (g0 !== 'PASS' || g1 !== 'PASS') {
+        const scope = match.kind === 'runtime_export' ? 'runtime export' : 'assembled/ or showcase/';
+        return respond({
+          decision: 'deny',
+          reason: `Art Step Guard: blocked ${scope} write for '${match.assetDir}' until step-gate.mjs G0 and G1 both PASS (current G0=${g0}, G1=${g1}).`
+        });
+      }
+    }
+
+    return respond({ decision: 'allow' });
+  } catch {
+    return respond({ decision: 'allow' });
+  }
+});

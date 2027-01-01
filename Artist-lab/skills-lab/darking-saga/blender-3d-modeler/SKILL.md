@@ -26,6 +26,7 @@ Convert locked Stage-1 Seinen blueprints (`srpg-concept-previs`) into `URP SRP B
   - `MPFB2` (`bl_ext.blender_org.mpfb`) reusable base rig library (`use_deform_preserve_volume = True`) if used for body rigging.
   - `Poly Haven 1k-2k CC0` for PBR reference textures; [scripts/qa_unity_export.py](scripts/qa_unity_export.py) (`v0.2.0`) for Optimize-phase export QA.
 - **Stylized Seinen NPR Shader:** `Shadow-Ray Bypassed Backfacing Ink Outline` (`Light Path -> Is Shadow Ray -> Transparent`) paired with `CorrectiveSmooth` and `2-Step Cel-Shade`.
+- **Anime Head / Face / Hair R&D Router:** For stylized anime face Reference-Fit, `Face_Lab` replay, `Sections.json` lookup, and isolated head/hair NPR lab gates, route to [anime-character-3d](../../anime-character-3d/SKILL.md) while keeping general assembly/export here.
 
 ## Single-Live-Agent, Clean-Slate & Naming Rules
 

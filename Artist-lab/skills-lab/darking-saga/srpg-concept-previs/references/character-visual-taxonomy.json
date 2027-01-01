@@ -1,0 +1,363 @@
+{
+  "meta": {
+    "version": "0.4.0",
+    "artStyle": "Bold inked Western Seinen Dark-Fantasy RPG concept illustration (Berserk / Tactics Ogre / Darkest Dungeon), crisp black ink outlines, high-contrast 2-step cel-shading (Shade Toony = 0.88) under one 48-deg upper-left key light.",
+    "backdropHex": "#E8ECEF",
+    "globalBannedMotifs": [
+      "vtuber_moe_vchin",
+      "baked_eye_glow_or_lightning",
+      "eyepatch_smoke_or_mist",
+      "modern_casual_hoodie_or_uniform",
+      "eastern_kimono_or_katana",
+      "baked_text_labels_or_numbers",
+      "ui_boxes_or_alpha_checkerboards",
+      "rebuild_locked_balanced_hero",
+      "modern_salon_haircut",
+      "corpse_greenish_skin_on_living"
+    ]
+  },
+  "bodyFrames": {
+    "male_tall_titan": {
+      "label": "Tall Broad-Shouldered Veteran",
+      "heightMeters": "1.85m-1.95m",
+      "headToBodyRatio": "1:8.2-8.5",
+      "shoulderWidthHeads": "2.8-3.0x",
+      "legSharePct": ">= 52%",
+      "aspectRatio": "9:16",
+      "frameConBand": "Athletic 7-9 / Heavy Vanguard 10-14"
+    },
+    "male_athletic_mid": {
+      "label": "Agile Balanced Male Knight",
+      "heightMeters": "1.75m-1.82m",
+      "headToBodyRatio": "1:7.5-7.8",
+      "shoulderWidthHeads": "2.4-2.6x",
+      "legSharePct": ">= 50%",
+      "aspectRatio": "9:16",
+      "frameConBand": "Athletic 7-9"
+    },
+    "female_tall_valkyrie": {
+      "label": "Tall Martial Woman Warrior",
+      "heightMeters": "1.68m-1.76m",
+      "headToBodyRatio": "1:7.5-7.8",
+      "shoulderWidthHeads": "2.1-2.3x",
+      "legSharePct": ">= 51%",
+      "aspectRatio": "9:16",
+      "frameConBand": "Slender 4-6 / Athletic 7-9"
+    },
+    "female_slender_caster": {
+      "label": "Slender Tactical Mage / Shadow",
+      "heightMeters": "1.58m-1.66m",
+      "headToBodyRatio": "1:7.0-7.3",
+      "shoulderWidthHeads": "1.9-2.1x",
+      "legSharePct": ">= 49%",
+      "aspectRatio": "9:16",
+      "frameConBand": "Slender 4-6"
+    },
+    "boss_colossal_seraph": {
+      "label": "Colossal Multi-Winged Sovereign Boss",
+      "heightMeters": "2.50m-4.00m+",
+      "headToBodyRatio": "1:8.5-9.5+",
+      "shoulderWidthHeads": "3.0-3.6x (incl. wing span)",
+      "legSharePct": ">= 52%",
+      "aspectRatio": "3:4",
+      "frameConBand": "Boss 2x2 / Colossal"
+    }
+  },
+  "ageWeathering": {
+    "youth_clean": {
+      "ageRange": "16-24",
+      "extraHeadViews": 0,
+      "facialDirectives": "Refined youthful anime-Seinen bone structure (Fire Emblem / Castlevania anime aesthetic) with a sleek, slightly tapered youthful chin (never a heavy blocky middle-aged jaw, never chibi/VTuber moe), bright clean fair/healthy skin with ZERO face dirt/soot/wrinkles, clear vivid expressive eyes."
+    },
+    "prime_seasoned": {
+      "ageRange": "25-39",
+      "extraHeadViews": 0,
+      "facialDirectives": "Chiseled cheekbones, hardened battle-tested eyes, subtle hairline or cheek nicks, mature unyielding poise."
+    },
+    "middle_aged_weathered": {
+      "ageRange": "40-55",
+      "extraHeadViews": 1,
+      "facialDirectives": "Sun-and-wind weathered tanned skin, strong SQUARED angular jawline (never V-chin), deep brow creases, grizzled stubble, old battle scars, salt-and-pepper hair."
+    },
+    "elder_grizzled": {
+      "ageRange": "56-70+",
+      "extraHeadViews": 1,
+      "facialDirectives": "Deeply lined veteran skin, heavy silver-white hair and weathered beard, stoic immovable command."
+    },
+    "timeless_immortal": {
+      "ageRange": "Timeless",
+      "extraHeadViews": 0,
+      "facialDirectives": "Ageless stark features: frozen prime-to-middle stature or pale otherworldly stillness without soft softness."
+    }
+  },
+  "vibes": {
+    "weathered_wanderer": {
+      "positiveMotifs": [
+        "tattered wind-torn travel cloak",
+        "scuffed dark leather straps and tarnished iron buckles",
+        "battle-worn split longcoat hem",
+        "ebony scabbard with worn fittings"
+      ],
+      "bannedMotifs": ["pristine_parade_tabard", "clean_modern_jacket"]
+    },
+    "overwhelming_sovereign": {
+      "positiveMotifs": [
+        "multi-tiered spiked dark plate pauldrons",
+        "commanding elevated posture",
+        "layered wings or regal mantle silhouette"
+      ],
+      "bannedMotifs": ["casual_streetwear", "timid_idle_pose"]
+    },
+    "chivalric_noble": {
+      "positiveMotifs": [
+        "Western chivalric plate overlays and gauntlets",
+        "understated metallic heraldic lapel pin or chest crest (half-plaque scale)",
+        "disciplined swordmaster or royal knight stance"
+      ],
+      "bannedMotifs": ["oversized_cartoon_badge", "eastern_samurai_crest"]
+    },
+    "gritty_mercenary": {
+      "positiveMotifs": [
+        "asymmetric brigandine leather",
+        "utility belts and belt pouches",
+        "practical scarred vambraces"
+      ],
+      "bannedMotifs": ["ornate_ceremonial_crown", "weightless_silk_kimono"]
+    },
+    "occult_cleric_scholar": {
+      "positiveMotifs": [
+        "layered ecclesiastical dark vestments",
+        "ancient runic clasps and tome-strap harnesses",
+        "high austere collars and hooded mantle folds"
+      ],
+      "bannedMotifs": ["skimpy_fantasy_bikini_armor", "sci_fi_neon_visor"]
+    }
+  },
+  "asymmetryTiers": {
+    "tier_1_symmetric": {
+      "allowMirror": true,
+      "bodyAngles": ["0_front", "45_front_3q", "90_profile", "180_back"],
+      "baseHeadAngles": ["0_front", "90_profile"],
+      "calloutSheets": 1,
+      "notes": "Symmetrical troopers / 14 shared armor bodies; safe to mirror left/right."
+    },
+    "tier_2_asymmetric": {
+      "allowMirror": false,
+      "bodyAngles": ["0_front", "45_front_left_3q", "90_left_profile", "180_back", "225_back_right_3q", "270_right_profile"],
+      "baseHeadAngles": ["0_front", "45_three_quarter", "90_profile"],
+      "calloutSheets": 2,
+      "notes": "Asymmetric heroes; never mirror; ageWeathering adds 180_back nape/strap head view when extraHeadViews=1."
+    },
+    "tier_3_multi_layer": {
+      "allowMirror": false,
+      "bodyAngles": ["0_front", "30_front", "60_front_side", "90_left_profile", "135_back_3q", "180_back", "225_back_3q", "270_right_profile", "315_front_right_3q", "38deg_tactical_high"],
+      "baseHeadAngles": ["0_front", "45_three_quarter", "90_profile", "180_back"],
+      "calloutSheets": 3,
+      "notes": "Multi-wing or colossal bosses requiring 38-deg overhead silhouette verification."
+    },
+    "track_b_hd2d": {
+      "allowMirror": false,
+      "bodyAngles": ["45_front_left_3q", "135_back_left_3q", "225_back_right_3q", "315_front_right_3q"],
+      "baseHeadAngles": ["6_expressions_portrait_pack"],
+      "calloutSheets": 1,
+      "notes": "2.5D Spine/cutout characters standing on 2.0m Blender 3D grid boards."
+    }
+  },
+  "materialPalettes": {
+    "house_reinhart_grey_mountains": {
+      "base60": "Charcoal iron coat & blackened ash leather (#1E2229-#2B303A)",
+      "heraldry30": "Mountain slate-grey cloak & tarnished steel (#64748B-#94A3B8)",
+      "aether10": "Cold steel-silver & faint pale azure accents (#CBD5E1-#38BDF8)"
+    },
+    "valorian_royal": {
+      "base60": "Deep storm-navy iron & slate cloth (#18202C-#273244)",
+      "heraldry30": "Antique brushed steel & warm ivory trim (#8E9BAE-#D4C7A9)",
+      "aether10": "Pale solar gold edge accents (#EAB308)"
+    },
+    "mysterian_federation": {
+      "base60": "Dark obsidian wool & gunmetal leather (#1B1D24-#2E313D)",
+      "heraldry30": "Muted oxblood crimson coat & aged brass (#7F1D1D-#A16207)",
+      "aether10": "Faint silver-amber sigils (#FDE047)"
+    },
+    "nocturna_shadow": {
+      "base60": "Pitch obsidian leather & ink-black cloth (#121318-#22242E)",
+      "heraldry30": "Ashen violet-slate & blackened iron (#4C3B66-#6B7280)",
+      "aether10": "Cold indigo-cyan void glimmer (#6366F1-#38BDF8)"
+    },
+    "skarnheim_frost": {
+      "base60": "Charred wolf-hide & dark frosted iron (#1C2229-#313B47)",
+      "heraldry30": "Glacier slate-grey & brushed silver (#7D90A6-#CBD5E1)",
+      "aether10": "Crisp frost-cyan rune glints (#7DD3FC)"
+    },
+    "twilight_abaddon": {
+      "base60": "Abyssal iron plate & Void-black vestments (#111216-#24262E)",
+      "heraldry30": "Tarnished ash-silver wings & scarred bone (#7E8591-#B4BAC4)",
+      "aether10": "Fractured violet-magenta void vortex & ember core (#C026D3-#FB7185)"
+    }
+  },
+  "characters": [
+    {
+      "id": "char_13_richard_reinhart",
+      "displayName": "#13 Richard Reinhart (The One-Eyed Heaven Blade)",
+      "bodyFrame": "male_tall_titan",
+      "ageWeathering": "middle_aged_weathered",
+      "timelessOverride": true,
+      "vibes": ["weathered_wanderer", "chivalric_noble"],
+      "asymmetryTier": "tier_2_asymmetric",
+      "materialPalette": "house_reinhart_grey_mountains",
+      "hairAndEyeLock": "Salt-and-pepper ash-silver hair tied cleanly back at the nape with loose brow locks; uncovered piercing steel-silver RIGHT eye (viewer's left, zero VFX); scarred LEFT eye covered by clean matte-black buckled leather eyepatch (viewer's right, zero smoke).",
+      "layerCPartAnchors": [
+        "Small weathered silver-iron pointed heater-shield lapel pin with embossed vertical sword (half-plaque scale, tilted naturally on upper-left coat lapel below chest strap)",
+        "Tarnished silver 8-pointed star cloak brooch",
+        "Layered dark forged-steel LEFT pauldron engraved with 8-pointed star",
+        "Matte-black stitched leather left-eye eyepatch with iron buckle",
+        "Dark forged-steel vambraces & worn brown leather gauntlets",
+        "Knee-plate steel shin greaves & strapped leather combat boots",
+        "Worn ebony wooden scabbard with tarnished iron fittings at left hip"
+      ],
+      "socketWeapon": {
+        "name": "Severance of Ash",
+        "class": "Swift Single-Handed Western Black-Steel Longsword",
+        "gripSocket": "Hand_R_Socket (Grip Pivot 0,0,0)",
+        "distinctMarks": "Straight cruciform dark-iron crossguard, ribbed brown leather grip, faceted black obsidian gemstone inset in the forged-iron pommel cap, central fuller, and EXACTLY THREE jagged battle notches chipped cleanly on blade edges (zero smoke)."
+      },
+      "lockedReferenceNote": "Locked Medieval v5 Face + Grafted Balanced Hero Body (v4 proportions & lapel pin) + Locked 3A Weapon Ortho + Locked 3B Layer-C Props."
+    },
+    {
+      "id": "boss_b32b_abaddon",
+      "displayName": "B32B Fallen Seraphim Abaddon",
+      "bodyFrame": "boss_colossal_seraph",
+      "ageWeathering": "timeless_immortal",
+      "timelessOverride": true,
+      "vibes": ["overwhelming_sovereign", "occult_cleric_scholar"],
+      "asymmetryTier": "tier_3_multi_layer",
+      "materialPalette": "twilight_abaddon",
+      "hairAndEyeLock": "Long flowing ash-silver hair, cold pale featureless-white sovereign eyes, fractured obsidian-silver halo floating behind crown.",
+      "layerCPartAnchors": [
+        "Six asymmetric feathered ash-and-ink seraphic wings (upper/mid/lower tiers)",
+        "Spiked cathedral shoulder pauldrons & fractured glowing chest core",
+        "Shattered obsidian halo crown pieces"
+      ],
+      "socketWeapon": {
+        "name": "Sovereign Void-Staff of Twilight",
+        "class": "Peerless Two-Handed Arcane Greatstaff",
+        "gripSocket": "Hand_L_Socket / Hand_R_Socket",
+        "distinctMarks": "Gothic barbed spire head housing dark violet void orb; weapon kept detached in 3D production."
+      }
+    },
+    {
+      "id": "char_07_edward_valoris",
+      "displayName": "#07 Edward Valoris (01. House Valoris — Prince of Valorian)",
+      "bodyFrame": "male_athletic_mid",
+      "ageWeathering": "youth_clean",
+      "timelessOverride": false,
+      "vibes": ["chivalric_noble", "weathered_wanderer"],
+      "asymmetryTier": "tier_2_asymmetric",
+      "materialPalette": "valorian_royal",
+      "hairAndEyeLock": "Short windswept noble-cut ash-blond hair (natural princely medieval length, zero modern undercut), vivid clear sapphire-blue eyes, youthful handsome 22-year-old anime prince face with sleek slightly tapered chin, bright clean fair royal skin (strictly ZERO face soot, dirt, stubble, or age creases), spirited resolute gaze.",
+      "layerCPartAnchors": [
+        "Canonical 01. House Valoris vertical pointed heater-shield silver cloak clasp (dark basalt-grey inner field, vertical silver spear pointing UP through iron crown and platinum ring, compact lapel scale — identical 1:1 with #08 Keria Valoris)",
+        "Asymmetric gunmetal forged-steel right pauldron draped with smoke-singed grey northern wolf-fur pelt on left shoulder, over deep Valorian royal-navy collared war-cloak and dark riveted steel gorget",
+        "Scuffed dark basalt-iron cuirass with tarnished silver trim and cross-chest leather lance harness",
+        "Articulated steel vambraces, dark leather gauntlets, and strapped northern armored shin greaves"
+      ],
+      "socketWeapon": {
+        "name": "Valoris Sky-Piercer (Royal Valorian War-Lance)",
+        "class": "Peerless Infantry War-Lance / Spear (Strictly No Greatsword)",
+        "gripSocket": "Hand_R_Socket (Grip Pivot 0,0,0)",
+        "distinctMarks": "Forged western steel spearhead with fluted Valorian wing-lugs, iron-bound ash shaft, and silver spear-crest pommel cap (zero lightning VFX)."
+      }
+    },
+    {
+      "id": "char_08_keria_valoris",
+      "displayName": "#08 Keria Valoris (01. House Valoris — Princess of Valorian)",
+      "bodyFrame": "female_slender_caster",
+      "ageWeathering": "youth_clean",
+      "timelessOverride": false,
+      "vibes": ["chivalric_noble", "weathered_wanderer"],
+      "asymmetryTier": "tier_2_asymmetric",
+      "materialPalette": "valorian_royal",
+      "hairAndEyeLock": "Long graceful noble ash-blond hair (matching brother Edward's exact tone) styled half-up in a loose medieval braid with soft face-framing locks, vivid clear sapphire-blue eyes (matching Edward), gentle dignified 20-year-old royal princess face (soft feminine anime features with delicate slightly tapered chin, NOT stern warrior face), bright luminous fair royal skin (zero dirt/grit), calm compassionate expression.",
+      "layerCPartAnchors": [
+        "Canonical 01. House Valoris vertical pointed heater-shield silver cloak clasp (dark basalt-grey inner field, vertical silver spear pointing UP through iron crown and platinum ring, compact lapel scale — identical 1:1 with #07 Edward Valoris) fastening a weathered blue-grey Valorian travel cloak with deliberately slashed mourning hem",
+        "High-collared dark storm-navy quilted gambeson & slim steel shoulder gorget with subtle warm-ivory and pale-gold covenant piping",
+        "Practical leather utility belt with a field-medic bandage pouch on the right hip and slender dark-blue scabbard at left hip",
+        "Fitted dark leather riding gloves, slender steel wrist-guards, and practical laced dark-slate travel boots"
+      ],
+      "socketWeapon": {
+        "name": "Dawn-Blade of the Unbroken Vow (Royal Valorian Longsword)",
+        "class": "Swift Single-Handed Royal Western Longsword",
+        "gripSocket": "Hand_R_Socket (Grip Pivot 0,0,0)",
+        "distinctMarks": "Slender chivalric single-handed western longsword with subtle dawn-covenant etched fuller, brushed steel cruciform guard, deep royal-blue leather grip, and silver ring-motif pommel (zero glow VFX)."
+      }
+    },
+    {
+      "id": "char_01_lenore_ravencroft",
+      "displayName": "#01 Darkness / Lenore Ravencroft (04. House Ravencroft)",
+      "bodyFrame": "female_slender_caster",
+      "ageWeathering": "youth_clean",
+      "timelessOverride": false,
+      "vibes": ["gritty_mercenary", "weathered_wanderer"],
+      "asymmetryTier": "tier_2_asymmetric",
+      "materialPalette": "nocturna_shadow",
+      "hairAndEyeLock": "Long straight ink-black hair with subtle dark-violet sheen, asymmetric side-swept bangs partially veiling her right cheek (viewer's left), sharp piercing cold violet-slate eyes, fair healthy living aristocratic skin (never undead grey-green), composed detached expression of a hardened 16-year-old assassin.",
+      "layerCPartAnchors": [
+        "Ash-grey weathered assassin cloak/mantle with subtle muted Nocturna silent-rune border trim and small tarnished-silver inverted-snowflake clasp (half-plaque lapel scale)",
+        "High dark-slate fitted assassin collar over blackened obsidian leather brigandine harness",
+        "Tight matte-black leather assassin gloves covering both wrists completely (concealing the inverted-snowflake brand)",
+        "Asymmetric dark leather sword-belt with tarnished iron buckles and slender black leather scabbard at left hip",
+        "Slender dark-iron forearm bracers and practical flat-soled strapped black leather stealth boots"
+      ],
+      "socketWeapon": {
+        "name": "Seraphina's White-Night Fang (Nocturna Assassin Longsword)",
+        "class": "Swift Single-Handed Western Assassin Sword / Longsword (Strictly No Greatsword)",
+        "gripSocket": "Hand_R_Socket (Grip Pivot 0,0,0)",
+        "distinctMarks": "Slender forged dark-silver single-handed Western longsword with minimalist gothic crossguard, silent-rune etched fuller, wrapped black leather grip, and inverted-snowflake pommel cap (zero smoke/VFX)."
+      }
+    },
+    {
+      "id": "char_15_astrid_halvorsen",
+      "displayName": "#15 Astrid Halvorsen",
+      "bodyFrame": "female_tall_valkyrie",
+      "ageWeathering": "youth_clean",
+      "timelessOverride": false,
+      "vibes": ["chivalric_noble"],
+      "asymmetryTier": "tier_1_symmetric",
+      "materialPalette": "skarnheim_frost",
+      "hairAndEyeLock": "Braided platinum-silver crown braid built for flight helmets, sharp ice-blue eyes.",
+      "layerCPartAnchors": [
+        "Paired winged silver-steel Skarnheim shoulder pauldrons",
+        "Fur-trimmed cold-weather flight cloak clasp",
+        "Symmetric articulated Valkyrie thigh-high boots"
+      ],
+      "socketWeapon": {
+        "name": "Skarnheim Storm-Pike",
+        "class": "Peerless Aerial Wing-Lance",
+        "gripSocket": "Hand_R_Socket (Grip Pivot 0,0,0)",
+        "distinctMarks": "Fluted cold-steel spearhead with reinforced shaft grip ring."
+      }
+    },
+    {
+      "id": "char_09_seth_karenath",
+      "displayName": "#09 Seth Karenath",
+      "bodyFrame": "male_tall_titan",
+      "ageWeathering": "elder_grizzled",
+      "timelessOverride": false,
+      "vibes": ["chivalric_noble", "weathered_wanderer"],
+      "asymmetryTier": "tier_2_asymmetric",
+      "materialPalette": "valorian_royal",
+      "hairAndEyeLock": "Short cropped steel-white veteran hair, trimmed heavy silver beard, battle-scarred right temple, steady steel-grey eyes.",
+      "layerCPartAnchors": [
+        "Heavy weathered Vanguard tower-shield shoulder rig",
+        "Dented veteran breastplate with campaign notch marks",
+        "Royal Guard campaign clasp"
+      ],
+      "socketWeapon": {
+        "name": "Karenath Bastion Warhammer & Tower Shield",
+        "class": "Peerless Heavy Vanguard Mace + Shield",
+        "gripSocket": "Hand_R_Socket (Grip Pivot 0,0,0)",
+        "distinctMarks": "Flanged steel warhammer head + strapped iron bastion shield (socketed)."
+      }
+    }
+  ]
+}

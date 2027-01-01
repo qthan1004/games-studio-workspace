@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { rasterInfo } from '../check-modular-assembly.mjs';
 
 export const DEFAULT_BUDGETS = {
   max_entities: 60,
@@ -124,4 +125,220 @@ export function scanBannedTerms(text, bannedTerms) {
   if (!bannedTerms || bannedTerms.length === 0) return [];
   const lower = text.toLowerCase();
   return bannedTerms.filter(term => lower.includes(term.toLowerCase()));
+}
+
+export function getStepGateSlug(workspace, assetDir) {
+  const ws = path.resolve(workspace || resolveWorkspace());
+  const abs = path.resolve(assetDir);
+  const normAbs = abs.replace(/\\/g, '/').replace(/\/+$/, '').replace(/^[A-Z]:/, m => m.toLowerCase());
+  const rel = path.relative(ws, abs).replace(/\\/g, '/');
+  const rawBase = (!rel || rel.startsWith('..') || path.isAbsolute(rel)) ? (path.basename(abs) || 'asset') : rel;
+  let slugBase = rawBase.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'asset';
+  if (slugBase.length > 64) slugBase = slugBase.slice(-64).replace(/^-+/, '') || 'asset';
+  return `${slugBase}-${sha1(normAbs).slice(0, 8)}`;
+}
+
+export function getStepGateReceiptPath(workspace, assetDir) {
+  const ws = path.resolve(workspace || resolveWorkspace());
+  return path.join(ws, '.agent-runs', 'step-gates', `${getStepGateSlug(ws, assetDir)}.json`);
+}
+
+export function readStepGateReceipt(workspace, assetDir) {
+  const receiptPath = getStepGateReceiptPath(workspace, assetDir);
+  if (!fs.existsSync(receiptPath)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+export function decodeImageDimensions(bytes, filePath) {
+  const name = String(filePath || '');
+  if (/\.png$/i.test(name)) {
+    const info = rasterInfo(bytes, name);
+    return { format: 'png', width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20), hasAlpha: info.hasAlpha };
+  }
+  if (/\.webp$/i.test(name)) {
+    const info = rasterInfo(bytes, name);
+    let width = 0;
+    let height = 0;
+    let offset = 12;
+    while (offset + 8 <= bytes.length) {
+      const type = bytes.toString('ascii', offset, offset + 4);
+      const size = bytes.readUInt32LE(offset + 4);
+      offset += 8;
+      if (type === 'VP8X' && size === 10) {
+        width = 1 + (bytes[offset + 4] | (bytes[offset + 5] << 8) | (bytes[offset + 6] << 16));
+        height = 1 + (bytes[offset + 7] | (bytes[offset + 8] << 8) | (bytes[offset + 9] << 16));
+        break;
+      }
+      if (type === 'VP8L' && size > 5 && bytes[offset] === 0x2f) {
+        const bits = bytes.readUInt32LE(offset + 1);
+        width = (bits & 0x3fff) + 1;
+        height = ((bits >> 14) & 0x3fff) + 1;
+        break;
+      }
+      if (type === 'VP8 ' && size > 10 && bytes[offset + 3] === 0x9d && bytes[offset + 4] === 0x01 && bytes[offset + 5] === 0x2a) {
+        width = bytes.readUInt16LE(offset + 6) & 0x3fff;
+        height = bytes.readUInt16LE(offset + 8) & 0x3fff;
+        break;
+      }
+      offset += size + (size % 2);
+    }
+    if (!(width > 0 && height > 0)) throw new Error('WebP missing frame dimensions');
+    return { format: 'webp', width, height, hasAlpha: info.hasAlpha };
+  }
+  if (/\.jpe?g$/i.test(name)) {
+    if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+      throw new Error('Invalid JPEG header');
+    }
+    let offset = 2;
+    while (offset < bytes.length) {
+      if (bytes[offset] !== 0xff) throw new Error('Invalid JPEG marker alignment');
+      while (offset < bytes.length && bytes[offset] === 0xff) offset++;
+      if (offset >= bytes.length) break;
+      const marker = bytes[offset++];
+      if (marker === 0xd9 || marker === 0xda) break;
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+      if (offset + 2 > bytes.length) throw new Error('Truncated JPEG segment length');
+      const segLen = bytes.readUInt16BE(offset);
+      if (segLen < 2 || offset + segLen > bytes.length) throw new Error('Invalid JPEG segment length');
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        if (segLen < 7) throw new Error('Truncated JPEG SOF segment');
+        const height = bytes.readUInt16BE(offset + 3);
+        const width = bytes.readUInt16BE(offset + 5);
+        if (!(width > 0 && height > 0)) throw new Error('Invalid JPEG SOF dimensions');
+        return { format: 'jpeg', width, height, hasAlpha: false };
+      }
+      offset += segLen;
+    }
+    throw new Error('JPEG missing SOF frame dimensions');
+  }
+  throw new Error(`Unsupported image format: ${name}`);
+}
+
+const VERDICT_LINE_RE = /^(?:(?:#{1,6}|\d+\.|[-*+])\s*)?[*_`]*\s*(?:kết\s+luận|ket\s+luan)\s*[*_`]*\s*[:\-–—]\s*[*_`]*\s*(.+)$/iu;
+const REASON_FIELD_RE = /^(?:(?:#{1,6}|\d+\.|[-*+])\s*)?[*_`]*\s*(?:vì\s+sao|vi\s+sao|lý\s+do|ly\s+do)[^:\-–—\r\n]{0,24}[:\-–—]\s*(.*)$/iu;
+const NEXT_FIELD_RE = /^(?:(?:#{1,6}|\d+\.|[-*+])\s*)?[*_`]*\s*(?:(?:prompt\s*\/\s*)?(?:giải\s*pháp|giai\s*phap|solution)(?:\s+delta)?|prompt(?:\s+delta)?|delta|bước\s+tiếp(?:\s+theo)?|buoc\s+tiep(?:\s+theo)?|hành\s+động|hanh\s+dong|chỉnh\s+sửa|chinh\s+sua|cần\s+chỉnh|can\s+chinh)[^:\-–—\r\n]{0,24}(?::|\s[-–—])\s*(.*)$/iu;
+const WAIT_APPROVAL_RE = /^(?:(?:#{1,6}|\d+\.|[-*+])\s*)?[*_`]*\s*(?:chờ\s+duyệt|cho\s+duyet)(?![\p{L}\p{N}_])/iu;
+
+function isQcFieldHeader(line) {
+  return VERDICT_LINE_RE.test(line) || REASON_FIELD_RE.test(line) || NEXT_FIELD_RE.test(line) || WAIT_APPROVAL_RE.test(line);
+}
+
+function parseQcVerdict(nfcLine, rawRhs) {
+  const trimmed = rawRhs.trim().replace(/^[`*_[\]]+|[`*_[\]]+$/g, '').trim();
+  const rhs = trimmed.replace(/[*`]+/g, '').replace(/(?<=\p{L})_(?=\s|$|[(\[,;:.—–-])/gu, '').trim();
+  if (!rhs) return null;
+  if (/^(?:cần\s+chỉnh|can\s+chinh)(?![\p{L}\p{N}_])/iu.test(rhs)) return 'NEEDS_REVISION';
+  if (/^sai(?![\p{L}\p{N}_])/iu.test(rhs)) return 'FAIL';
+  if (/^(?:không|khong|chưa|chua|not)(?![\p{L}\p{N}_])/iu.test(rhs)) return null;
+  if (/^(?:đúng)(?:\s*$|(?=\s*[(\[,;:.—–-]))/iu.test(rhs)) return 'PASS';
+  const isUnaccentedLine = !/[\u00C0-\u024F\u1E00-\u1EFF]/u.test(nfcLine);
+  if (isUnaccentedLine && /^DUNG(?:\s*$|(?=\s*[(\[,;:.—–-]))/u.test(rhs)) return 'PASS';
+  return null;
+}
+
+export function validateQcPair(qcInputPath) {
+  const errors = [];
+  const imgExts = ['.png', '.webp', '.jpg', '.jpeg'];
+  const resolved = path.resolve(String(qcInputPath || ''));
+  const ext = path.extname(resolved).toLowerCase();
+  let stem = resolved;
+  let mdPath = `${resolved}.md`;
+  let imagePath = null;
+
+  if (ext === '.md') {
+    stem = resolved.slice(0, -3);
+    mdPath = resolved;
+  } else if (imgExts.includes(ext)) {
+    stem = resolved.slice(0, -ext.length);
+    mdPath = `${stem}.md`;
+    imagePath = resolved;
+  }
+  if (!imagePath) {
+    for (const candidateExt of imgExts) {
+      const candidate = `${stem}${candidateExt}`;
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        imagePath = candidate;
+        break;
+      }
+    }
+  }
+
+  let imageInfo = null;
+  if (!imagePath || !fs.existsSync(imagePath) || !fs.statSync(imagePath).isFile()) {
+    errors.push(`QC sibling image missing for stem: ${stem} (.png|.jpg|.jpeg|.webp).`);
+  } else {
+    try {
+      imageInfo = decodeImageDimensions(fs.readFileSync(imagePath), imagePath);
+      if (imageInfo.width < 32 || imageInfo.height < 32) {
+        errors.push(`QC image dimensions (${imageInfo.width}x${imageInfo.height}) must be >= 32x32.`);
+      }
+    } catch (err) {
+      errors.push(`QC image decode failed (${path.basename(imagePath)}): ${err.message}`);
+    }
+  }
+
+  let lineCount = 0;
+  let verdict = null;
+  if (!fs.existsSync(mdPath) || !fs.statSync(mdPath).isFile()) {
+    errors.push(`QC markdown file missing: ${mdPath}`);
+  } else {
+    const rawMd = fs.readFileSync(mdPath, 'utf8').replace(/^\uFEFF/, '');
+    const nonEmpty = rawMd.split(/\r?\n/).map(l => l.trim().normalize('NFC')).filter(Boolean);
+    lineCount = nonEmpty.length;
+    if (lineCount < 5 || lineCount > 10) {
+      errors.push(`QC markdown must contain 5-10 non-empty lines (found ${lineCount}).`);
+    }
+
+    let verdictLineIdx = -1;
+    let reasonLineIdx = -1;
+    let nextLineIdx = -1;
+    for (let i = 0; i < nonEmpty.length; i++) {
+      const line = nonEmpty[i];
+      const vMatch = line.match(VERDICT_LINE_RE);
+      if (vMatch) {
+        if (verdictLineIdx < 0) {
+          verdictLineIdx = i;
+          verdict = parseQcVerdict(line, vMatch[1]);
+        }
+        continue;
+      }
+      const rMatch = line.match(REASON_FIELD_RE);
+      if (rMatch) {
+        const val = rMatch[1].replace(/[*_`]+/g, '').trim();
+        const hasNextBody = i + 1 < nonEmpty.length && !isQcFieldHeader(nonEmpty[i + 1]);
+        if (reasonLineIdx < 0 && (val.length > 0 || hasNextBody)) {
+          reasonLineIdx = i;
+        }
+        continue;
+      }
+      const nMatch = line.match(NEXT_FIELD_RE);
+      if (nMatch) {
+        const val = nMatch[1].replace(/[*_`]+/g, '').trim();
+        const hasNextBody = i + 1 < nonEmpty.length && !isQcFieldHeader(nonEmpty[i + 1]);
+        if (nextLineIdx < 0 && (val.length > 0 || hasNextBody)) {
+          nextLineIdx = i;
+        }
+        continue;
+      }
+      if (WAIT_APPROVAL_RE.test(line) && nextLineIdx < 0) {
+        nextLineIdx = i;
+      }
+    }
+
+    if (verdictLineIdx < 0 || !verdict) {
+      errors.push('QC markdown missing valid verdict field (Kết luận: ĐÚNG | SAI | CẦN CHỈNH).');
+    }
+    if (reasonLineIdx < 0) {
+      errors.push('QC markdown missing reason field (Vì sao / Lý do).');
+    }
+    if (nextLineIdx < 0) {
+      errors.push('QC markdown missing next/delta field (Prompt/Solution Delta / Bước tiếp / Hành động / Chỉnh sửa / CHỜ DUYỆT).');
+    }
+  }
+
+  return { ok: errors.length === 0, verdict, lineCount, mdPath, imagePath, imageInfo, errors };
 }
