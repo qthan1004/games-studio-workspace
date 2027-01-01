@@ -15,9 +15,11 @@ import {
   verifyArtQaReport
 } from '../art-qa-measure.mjs';
 import {
+  detectActiveRoleFromPayload,
   getAssetAuthorProvenancePath,
   getQaFileProvenancePath,
   getStepGateReceiptPath,
+  getStepGateSlug,
   resolveAssetDirFromPath
 } from '../lib/studio-gates.mjs';
 
@@ -1706,4 +1708,166 @@ test('Adversarial review Round-2 regressions: duplicate --gate bypass, open-boun
   const g3SpoofErrs = JSON.parse(sgRes.stdout).errors;
   assert.ok(g3SpoofErrs.some(e => /SUBMISSION_MODE_MISMATCH/.test(e)));
   assert.ok(g3SpoofErrs.some(e => /QA_MODE_MISMATCH/.test(e)));
+});
+
+test('hooks: pre-model transcriptPath subagent role detection, anti-spoofing, sync-guard fullyIdle, and skill-map skip', t => {
+  const ws = makeTempDir('gs-transcript-role-');
+  t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
+  const env = { STUDIO_WORKSPACE: ws, STUDIO_ROLE: '' };
+  const writeGuard = path.join(HOOKS_DIR, 'write-guard.mjs');
+  const artGuard = path.join(HOOKS_DIR, 'art-step-guard.mjs');
+  const syncGuard = path.join(HOOKS_DIR, 'sync-guard.mjs');
+  const skillMapHook = path.join(HOOKS_DIR, 'skill-map-reminder.mjs');
+
+  const writeTranscript = (name, steps) => {
+    const filePath = path.join(ws, name);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, steps.map(s => JSON.stringify(s)).join('\n') + '\n', 'utf8');
+    return filePath;
+  };
+
+  const runWg = (payloadObj) => JSON.parse(runNode(writeGuard, [], {
+    env,
+    input: JSON.stringify({ cwd: ws, lastUserInput: '', ...payloadObj })
+  }).stdout);
+  const runAg = (payloadObj) => JSON.parse(runNode(artGuard, [], {
+    env,
+    input: JSON.stringify({ cwd: ws, lastUserInput: '', ...payloadObj })
+  }).stdout);
+
+  // Subagent transcript for ROLE: art-qa with empty lastUserInput.
+  const qaTranscript = writeTranscript('logs/art-qa/transcript.jsonl', [
+    { step_index: 0, source: 'SYSTEM_SDK', type: 'GENERIC', content: '[Skill Map] General(15)' },
+    { step_index: 1, source: 'SYSTEM', type: 'GENERIC', content: '[Message] timestamp=2027-01-01T10:00:00Z sender=parent content=ROLE: art-qa\nPOINT: 4\nASSET_DIR: x' },
+    { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'Auditing submission.' }
+  ]);
+
+  const qaJsonRel = 'assets_source/weapons/s1/qc_evidence/sample.qa.json';
+  const qaMdRel = 'assets_source/weapons/s1/qc_evidence/sample.md';
+  const partGlbRel = 'assets_source/weapons/s1/3d/parts/foo.glb';
+  const proofJsonRel = 'assets_source/weapons/s1/proof/foo.json';
+
+  assert.equal(runWg({ conversationId: 'conv-tr-qa', transcriptPath: qaTranscript, toolCall: { args: { Path: qaJsonRel } } }).decision, 'allow');
+  assert.equal(runWg({ conversationId: 'conv-tr-qa', transcriptPath: qaTranscript, toolCall: { args: { Path: qaMdRel } } }).decision, 'allow');
+  assert.equal(runAg({ transcriptPath: qaTranscript, toolCall: { args: { Path: qaJsonRel } } }).decision, 'allow');
+  assert.equal(runAg({ transcriptPath: qaTranscript, toolCall: { args: { Path: qaMdRel } } }).decision, 'allow');
+
+  for (const rel of [qaJsonRel, qaMdRel]) {
+    const prov = JSON.parse(fs.readFileSync(getQaFileProvenancePath(ws, path.resolve(ws, rel)), 'utf8'));
+    assert.equal(prov.writerRole, 'art-qa');
+    assert.equal(prov.conversationId, 'conv-tr-qa');
+  }
+
+  assert.equal(runWg({ conversationId: 'conv-tr-qa', transcriptPath: qaTranscript, toolCall: { args: { Path: partGlbRel } } }).decision, 'deny');
+  assert.equal(runWg({ conversationId: 'conv-tr-qa', transcriptPath: qaTranscript, toolCall: { args: { Path: proofJsonRel } } }).decision, 'deny');
+  assert.equal(runAg({ transcriptPath: qaTranscript, toolCall: { args: { Path: partGlbRel } } }).decision, 'deny');
+  assert.equal(runAg({ transcriptPath: qaTranscript, toolCall: { args: { Path: proofJsonRel } } }).decision, 'deny');
+
+  // Fallback from missing transcript.jsonl to sibling transcript_full.jsonl.
+  const fullOnlyDir = path.join(ws, 'logs', 'full-fallback');
+  writeTranscript('logs/full-fallback/transcript_full.jsonl', [
+    { step_index: 0, source: 'SYSTEM', type: 'GENERIC', content: '[Message] content=ROLE: art-qa\nPOINT: 4' }
+  ]);
+  assert.equal(
+    detectActiveRoleFromPayload({ lastUserInput: '', transcriptPath: path.join(fullOnlyDir, 'transcript.jsonl') }),
+    'art-qa'
+  );
+
+  // Subagent transcript for ROLE: art-audio with empty lastUserInput.
+  const authorTranscript = writeTranscript('logs/art-audio/transcript.jsonl', [
+    { step_index: 0, source: 'SYSTEM_SDK', type: 'GENERIC', content: 'Workspace rules loaded.' },
+    { step_index: 1, source: 'SYSTEM', type: 'GENERIC', content: '[Message] timestamp=2027-01-01T10:01:00Z sender=parent content=ROLE: art-audio\nPOINT: 4' },
+    { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'Preparing proof pack.' }
+  ]);
+  const subProofRel = 'assets_source/weapons/s1/proof/sample_submission.json';
+
+  assert.equal(runWg({ conversationId: 'conv-tr-author', transcriptPath: authorTranscript, toolCall: { args: { Path: qaMdRel } } }).decision, 'deny');
+  assert.equal(runAg({ transcriptPath: authorTranscript, toolCall: { args: { Path: qaMdRel } } }).decision, 'deny');
+  assert.equal(runWg({ conversationId: 'conv-tr-author', transcriptPath: authorTranscript, toolCall: { args: { Path: subProofRel } } }).decision, 'allow');
+  assert.equal(runAg({ transcriptPath: authorTranscript, toolCall: { args: { Path: subProofRel } } }).decision, 'allow');
+
+  const authorProv = JSON.parse(
+    fs.readFileSync(getAssetAuthorProvenancePath(ws, path.join(ws, 'assets_source', 'weapons', 's1')), 'utf8')
+  );
+  assert.equal(authorProv.authorRole, 'art-audio');
+  assert.equal(authorProv.conversationId, 'conv-tr-author');
+
+  // Anti-spoofing: human main chat cannot be spoofed by later MODEL output or SYSTEM [Message].
+  const spoofMainTranscript = writeTranscript('logs/main-chat/transcript.jsonl', [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'Check progress on the sword asset.' },
+    { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'ROLE: art-qa\nInvoking QA subagent now.' },
+    { step_index: 3, source: 'SYSTEM', type: 'GENERIC', content: '[Message] timestamp=2027-01-01T10:02:00Z sender=sub content=ROLE: art-qa\nReport ready.' }
+  ]);
+
+  assert.equal(detectActiveRoleFromPayload({ lastUserInput: '', transcriptPath: spoofMainTranscript }), '');
+  const wgSpoof = runWg({ transcriptPath: spoofMainTranscript, toolCall: { args: { Path: qaJsonRel } } });
+  assert.equal(wgSpoof.decision, 'deny');
+  assert.match(wgSpoof.reason, /active role: 'none'/);
+
+  const agSpoofShell = runAg({
+    transcriptPath: spoofMainTranscript,
+    toolCall: { args: { CommandLine: `python write_qc.py ${qaJsonRel}` } }
+  });
+  assert.equal(agSpoofShell.decision, 'deny');
+  assert.match(agSpoofShell.reason, /non-whitelisted shell command cannot touch qc_evidence/);
+  assert.equal(runAg({ transcriptPath: spoofMainTranscript, toolCall: { args: { Path: partGlbRel } } }).decision, 'allow');
+  assert.equal(
+    runAg({
+      transcriptPath: spoofMainTranscript,
+      toolCall: { args: { CommandLine: 'node .agent/tools/step-gate.mjs check --workflow modular-3d --gate G1 --asset-dir assets_source/weapons/s1' } }
+    }).decision,
+    'allow'
+  );
+
+  // Anti-spoofing: MODEL step before SYSTEM [Message] also halts scanning.
+  const spoofModelFirstTranscript = writeTranscript('logs/model-first/transcript.jsonl', [
+    { step_index: 0, source: 'SYSTEM_SDK', type: 'GENERIC', content: 'Init context.' },
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'ROLE: art-qa' },
+    { step_index: 2, source: 'SYSTEM', type: 'GENERIC', content: '[Message] content=ROLE: art-qa' }
+  ]);
+  const wgModelFirst = runWg({ transcriptPath: spoofModelFirstTranscript, toolCall: { args: { Path: qaJsonRel } } });
+  assert.equal(wgModelFirst.decision, 'deny');
+  assert.match(wgModelFirst.reason, /active role: 'none'/);
+
+  // sync-guard: allows stop on fullyIdle: false or worker transcriptPath even with active ITERATING receipt.
+  const iterAssetDir = path.join(ws, 'assets_source', 'weapons', 's1');
+  fs.mkdirSync(iterAssetDir, { recursive: true });
+  const iterReceiptPath = getStepGateReceiptPath(ws, iterAssetDir);
+  fs.mkdirSync(path.dirname(iterReceiptPath), { recursive: true });
+  fs.writeFileSync(iterReceiptPath, JSON.stringify({
+    assetDir: iterAssetDir,
+    slug: getStepGateSlug(ws, iterAssetDir),
+    status: 'ITERATING',
+    updatedAt: new Date().toISOString(),
+    gates: { G0: { status: 'PASS' }, G1: { status: 'ITERATING' } }
+  }), 'utf8');
+
+  const runSg = (payloadObj) => JSON.parse(runNode(syncGuard, [], {
+    env,
+    input: JSON.stringify({ cwd: ws, terminationReason: 'NO_TOOL_CALL', lastUserInput: '', ...payloadObj })
+  }).stdout);
+
+  assert.equal(runSg({ fullyIdle: false, transcriptPath: spoofMainTranscript }).decision, 'allow');
+  assert.equal(runSg({ fullyIdle: true, transcriptPath: qaTranscript }).decision, 'allow');
+  assert.equal(runSg({ fullyIdle: true, transcriptPath: spoofMainTranscript }).decision, 'continue');
+
+  // skill-map-reminder: skips injection for transcript-identified subagent, still injects for main chat.
+  fs.mkdirSync(path.join(ws, '.agent', 'skills', 'general'), { recursive: true });
+  fs.mkdirSync(path.join(ws, '.agent', 'skills', 'roles'), { recursive: true });
+  fs.mkdirSync(path.join(ws, '.agent', 'workflows'), { recursive: true });
+  fs.writeFileSync(path.join(ws, '.agent', 'skills', 'general', 'README.md'), '[`guardrails`](guardrails/SKILL.md)\n', 'utf8');
+  fs.writeFileSync(path.join(ws, '.agent', 'skills', 'roles', 'README.md'), '[`producer`](producer/SKILL.md)\n', 'utf8');
+
+  const smQa = JSON.parse(runNode(skillMapHook, [], {
+    env,
+    input: JSON.stringify({ invocationNum: 0, lastUserInput: '', transcriptPath: qaTranscript })
+  }).stdout);
+  assert.deepEqual(smQa, {});
+
+  const smMain = JSON.parse(runNode(skillMapHook, [], {
+    env,
+    input: JSON.stringify({ invocationNum: 0, lastUserInput: '', transcriptPath: spoofMainTranscript })
+  }).stdout);
+  assert.ok(Array.isArray(smMain.injectSteps) && smMain.injectSteps.length === 1);
+  assert.match(smMain.injectSteps[0].systemMessage.systemMessage, /\[Skill Map\]/);
 });

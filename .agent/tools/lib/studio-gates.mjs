@@ -189,6 +189,131 @@ export function resolveAssetDirFromPath(filePath) {
   return null;
 }
 
+const ROLE_NAME_RE = /^[a-z][a-z-]*$/;
+const ROLE_TAG_RE = /(?:^|\n|\bcontent=)\s*ROLE\s*:\s*([a-z-]+)\b/im;
+const USER_ROLE_TAG_RE = /^\s*ROLE\s*:\s*([a-z-]+)\b/im;
+
+function isAllowedRole(role, allowedRoles) {
+  const norm = String(role || '').trim().toLowerCase();
+  if (!ROLE_NAME_RE.test(norm)) return false;
+  if (allowedRoles === null || allowedRoles === undefined) return true;
+  if (allowedRoles instanceof Set) return allowedRoles.has(norm);
+  if (typeof allowedRoles === 'object') return Object.prototype.hasOwnProperty.call(allowedRoles, norm);
+  return false;
+}
+
+function extractTextValue(val) {
+  if (typeof val === 'string') return val;
+  if (Array.isArray(val)) {
+    return val
+      .map(part => (typeof part === 'string' ? part : (part && typeof part.text === 'string' ? part.text : '')))
+      .filter(Boolean)
+      .join('\n');
+  }
+  return '';
+}
+
+function extractTranscriptStepText(step) {
+  return (
+    extractTextValue(step?.content) ||
+    extractTextValue(step?.message?.content) ||
+    extractTextValue(step?.text)
+  );
+}
+
+// Detect active role from env, direct prompt, or pre-model JSONL transcript head.
+export function detectActiveRoleFromPayload(payload, allowedRoles = null) {
+  const envRole = String(process.env.STUDIO_ROLE || '').trim().toLowerCase();
+  if (envRole && isAllowedRole(envRole, allowedRoles)) return envRole;
+
+  const directText = String(payload?.lastUserInput || payload?.prompt || '');
+  const directMatch = directText.match(ROLE_TAG_RE);
+  if (directMatch) {
+    const tagged = directMatch[1].toLowerCase();
+    return isAllowedRole(tagged, allowedRoles) ? tagged : '';
+  }
+  if (directText.trim().length > 0) return '';
+
+  const rawPath = payload?.transcriptPath || payload?.transcript_path;
+  if (!rawPath || typeof rawPath !== 'string' || !rawPath.trim()) return '';
+  const trimmedPath = rawPath.trim();
+  const candidates = [trimmedPath];
+  if (path.basename(trimmedPath).toLowerCase() === 'transcript.jsonl') {
+    candidates.push(path.join(path.dirname(trimmedPath), 'transcript_full.jsonl'));
+  }
+
+  let filePath = '';
+  let fileSize = 0;
+  for (const candidate of candidates) {
+    try {
+      const stat = fs.statSync(candidate);
+      if (stat.isFile() && stat.size > 0) {
+        filePath = candidate;
+        fileSize = stat.size;
+        break;
+      }
+    } catch { /* try next candidate path */ }
+  }
+  if (!filePath) return '';
+
+  let headText = '';
+  try {
+    const len = Math.min(fileSize, 32768);
+    const buf = Buffer.alloc(len);
+    const fd = fs.openSync(filePath, 'r');
+    let bytesRead = 0;
+    try {
+      bytesRead = fs.readSync(fd, buf, 0, len, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    headText = buf.toString('utf8', 0, bytesRead).replace(/^\uFEFF/, '');
+  } catch {
+    return '';
+  }
+
+  let seen = 0;
+  for (const rawLine of headText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (seen >= 8) break;
+    seen++;
+
+    let step;
+    try {
+      step = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!step || typeof step !== 'object') continue;
+
+    const src = String(step?.source || '').toUpperCase();
+    const typ = String(step?.type || '').toUpperCase();
+    const msgRole = String(step?.role || step?.message?.role || '').toLowerCase();
+
+    if (src === 'MODEL' || msgRole === 'assistant' || typ === 'PLANNER_RESPONSE') break;
+
+    if (src.startsWith('USER') || typ === 'USER_INPUT' || msgRole === 'user') {
+      const text = extractTranscriptStepText(step);
+      const userMatch = text.match(USER_ROLE_TAG_RE);
+      if (userMatch) {
+        const tagged = userMatch[1].toLowerCase();
+        if (isAllowedRole(tagged, allowedRoles)) return tagged;
+      }
+      break;
+    }
+
+    const text = extractTranscriptStepText(step);
+    const sysMatch = text.match(ROLE_TAG_RE);
+    if (sysMatch) {
+      const tagged = sysMatch[1].toLowerCase();
+      if (isAllowedRole(tagged, allowedRoles)) return tagged;
+    }
+  }
+
+  return '';
+}
+
 export function decodeImageDimensions(bytes, filePath) {
   const name = String(filePath || '');
   if (/\.png$/i.test(name)) {

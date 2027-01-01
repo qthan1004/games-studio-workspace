@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { readStepGateReceipt, resolveWorkspace } from '../tools/lib/studio-gates.mjs';
+import { detectActiveRoleFromPayload, readStepGateReceipt, resolveWorkspace } from '../tools/lib/studio-gates.mjs';
 
 const SAFE_WORKING_SUBDIRS = new Set(['parts', 'generators', 'sculpt', 'reference_fit', 'proof', 'qc_evidence']);
 const GATE_SEG_RE = /^(?:assembled|showcase)$/i;
@@ -30,18 +30,6 @@ const READ_ONLY_GIT_SUBS = new Set(['status', 'diff', 'log', 'show']);
 function respond(obj) {
   process.stdout.write(JSON.stringify(obj));
   process.exit(0);
-}
-
-function detectActiveRole(payload) {
-  const envRole = (process.env.STUDIO_ROLE || '').trim().toLowerCase();
-  if (envRole && KNOWN_ROLES.has(envRole)) return envRole;
-  const promptText = String(payload?.lastUserInput || payload?.prompt || '');
-  const tagMatch = promptText.match(/(?:^|\n|\bcontent=)\s*ROLE\s*:\s*([a-z-]+)\b/im);
-  if (tagMatch) {
-    const tagged = tagMatch[1].toLowerCase();
-    if (KNOWN_ROLES.has(tagged)) return tagged;
-  }
-  return '';
 }
 
 function tokenizeSimpleCommand(seg) {
@@ -325,7 +313,7 @@ process.stdin.on('end', () => {
     const args = payload?.toolCall?.args || payload?.tool_input || {};
     const cwd = payload?.cwd || process.cwd();
     const workspace = resolveWorkspace();
-    const activeRole = detectActiveRole(payload);
+    const activeRole = detectActiveRoleFromPayload(payload, KNOWN_ROLES);
 
     const targets = [];
     const fileTarget = args.Path || args.TargetFile || args.file_path || args.target_file || args.path || '';
