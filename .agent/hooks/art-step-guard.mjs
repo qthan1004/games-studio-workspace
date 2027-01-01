@@ -24,6 +24,7 @@ const SHELL_META_RE = /[\r\n;|&><`]|(?:\$\()/;
 const GATE_SCRIPT_RE = /(?:^|\/)\.agent\/tools\/(?:step-gate|dept-gate|check-modular-assembly|art-qa-measure|plan-council)\.mjs$/i;
 const PLAN_STAGE_TOOL_RE = /(?:^|\/)\.agent\/tools\/(?:step-gate|plan-council|local-scout)\.mjs$/i;
 const QC_EVIDENCE_ARTIFACT_RE = /(^|\/)qc_evidence\/[^/]+\.(?:md|qa\.json)$/i;
+const PROTECTED_RUN_STATE_RE = /(^|\/)\.agent-runs\/(?:plan-council|step-gates|art-qa-provenance)(?:\/|$)/i;
 const QC_EVIDENCE_DIR_RE = /(?:^|\/)qc_evidence(?:\/|$)/i;
 const QC_EVIDENCE_SHELL_RE = /(?:^|[\\/\s"'`(=])qc_evidence(?:[\\/\s"'`)]|$)/i;
 const ART_AUDIO_RESTRICTED_SHELL_RE = /(?:^|[\\/\s"'`(=])(?:step-gate\.mjs|plan-council\.mjs|art-qa-measure\.mjs\b.*--out-stem|\.agent-runs[\\/](?:art-qa-provenance|step-gates|plan-council)|qc_evidence)(?:[\\/\s"'`)=,]|$)/i;
@@ -390,6 +391,12 @@ process.stdin.on('end', () => {
     if (typeof fileTarget === 'string' && fileTarget.trim()) {
       const absFile = path.resolve(cwd, fileTarget.trim());
       const normFile = absFile.replace(/\\/g, '/');
+      if (PROTECTED_RUN_STATE_RE.test(normFile)) {
+        return respond({
+          decision: 'deny',
+          reason: `Art Step Guard: direct edits to protected runtime state (${fileTarget.trim()}) are forbidden; use Studio CLI tools/hooks.`
+        });
+      }
       if (activeRole === 'art-qa' && !QC_EVIDENCE_ARTIFACT_RE.test(normFile)) {
         return respond({
           decision: 'deny',

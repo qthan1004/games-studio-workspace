@@ -1055,3 +1055,257 @@ test('R1 adversarial regressions: R1-01..R1-06 bypasses, RESEARCH_UNLOCKED block
   assert.equal(envTrMeta.dispatchStage, 'PLAN');
 });
 
+test('R2 adversarial regressions: R2-01..R2-05 omitted headers, protected .agent-runs writes, case-insensitive IDs, approve research guard, and G0 status preservation', t => {
+  const ws = makeTempDir('gs-r2-council-');
+  t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
+  const env = { STUDIO_WORKSPACE: ws, STUDIO_ROLE: '', STUDIO_DISPATCH_STAGE: '' };
+  const dispatchGuard = path.join(HOOKS_DIR, 'subagent-dispatch-guard.mjs');
+  const writeGuard = path.join(HOOKS_DIR, 'write-guard.mjs');
+  const artGuard = path.join(HOOKS_DIR, 'art-step-guard.mjs');
+  const planCouncil = path.join(TOOLS_DIR, 'plan-council.mjs');
+  const stepGate = path.join(TOOLS_DIR, 'step-gate.mjs');
+
+  const artSkill = path.join(ws, '.agent', 'skills', 'roles', 'art-audio', 'SKILL.md');
+  const guideV1 = path.join(ws, 'references', 'r2-guide-v1.md');
+  const guideV2 = path.join(ws, 'references', 'r2-guide-v2.md');
+  fs.mkdirSync(path.dirname(artSkill), { recursive: true });
+  fs.mkdirSync(path.dirname(guideV1), { recursive: true });
+  fs.writeFileSync(artSkill, '# Art\n', 'utf8');
+  fs.writeFileSync(guideV1, '# Guide V1\n', 'utf8');
+  fs.writeFileSync(guideV2, '# Guide V2 post-research\n', 'utf8');
+  const shaV1 = sha256(fs.readFileSync(guideV1));
+  const shaV2 = sha256(fs.readFileSync(guideV2));
+
+  const assetDir = path.join(ws, 'assets_source', 'characters', 'r2_eye');
+  fs.mkdirSync(path.join(assetDir, '2d', 'parts'), { recursive: true });
+  fs.writeFileSync(path.join(assetDir, '2d', 'parts', 'eye.png'), makeMaskPng(64, 64, (x, y) => x >= 8 && x < 56 && y >= 8 && y < 56));
+  const stepPath = getStepGateReceiptPath(ws, assetDir);
+  fs.mkdirSync(path.dirname(stepPath), { recursive: true });
+
+  const invokeDispatch = (prompt, extraPayload = {}) => JSON.parse(runNode(dispatchGuard, [], {
+    env,
+    input: JSON.stringify({ cwd: ws, toolCall: { name: 'invoke_subagent', args: { TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: prompt } }, ...extraPayload })
+  }).stdout);
+
+  // R2-01: Omitting STEP_GATE: and/or ASSET_DIR: still enforces BLOCKED_NEEDS_RESEARCH, RESEARCH_UNLOCKED, prevPartSha256, and G0/G1/G2 prereqs via PLAN_RECEIPT.
+  const eyeG1Id = `${getStepGateSlug(ws, assetDir)}-eye-g1`;
+  const eyeG1Path = getPlanCouncilReceiptPath(ws, eyeG1Id);
+  fs.mkdirSync(path.dirname(eyeG1Path), { recursive: true });
+  const writeRec = (recPath, obj) => fs.writeFileSync(recPath, JSON.stringify(obj), 'utf8');
+  const basePromptNoHeaders = (recId, guideRel) => [
+    'ROLE: art-audio',
+    'SKILLS TO READ: .agent/skills/roles/art-audio/SKILL.md',
+    'C: 4 | I: 4 | F: 3 | V: 4 | POINT: 4',
+    'DISPATCH_STAGE: EXECUTE',
+    `GUIDE_REF: ${guideRel}`,
+    `PLAN_RECEIPT: ${recId}`
+  ].join('\n');
+
+  // Missing G0 PASS blocks EXECUTE even when STEP_GATE and ASSET_DIR are omitted.
+  writeRec(eyeG1Path, {
+    status: 'APPROVED', assetDir, piece: 'eye', gate: 'G1', guideSha256: shaV1,
+    planSession: 'p-1', councilReviews: [{ conversationId: 'c-1', seat: 'art-audio', verdict: 'APPROVE' }, { conversationId: 'c-2', seat: 'art-qa', verdict: 'APPROVE' }]
+  });
+  assert.equal(invokeDispatch(basePromptNoHeaders(eyeG1Id, 'references/r2-guide-v1.md')).decision, 'deny');
+
+  // BLOCKED_NEEDS_RESEARCH blocks EXECUTE even when STEP_GATE and ASSET_DIR are omitted.
+  fs.writeFileSync(stepPath, JSON.stringify({
+    assetDir, status: 'BLOCKED_NEEDS_RESEARCH', activePiece: 'eye',
+    gates: { G0: { status: 'PASS' }, G1: { status: 'BLOCKED_NEEDS_RESEARCH', piece: 'eye' } },
+    pieces: { eye: { G1: { status: 'BLOCKED_NEEDS_RESEARCH', attempts: 2, lockedGuideSha256: shaV1 } } }
+  }), 'utf8');
+  let r201 = invokeDispatch(basePromptNoHeaders(eyeG1Id, 'references/r2-guide-v1.md'));
+  assert.equal(r201.decision, 'deny');
+  assert.match(r201.reason, /BLOCKED_NEEDS_RESEARCH/);
+
+  // Also blocked when ASSET_DIR is present but STEP_GATE is omitted.
+  r201 = invokeDispatch(`${basePromptNoHeaders(eyeG1Id, 'references/r2-guide-v1.md')}\nASSET_DIR: ${assetDir}`);
+  assert.equal(r201.decision, 'deny');
+  assert.match(r201.reason, /BLOCKED_NEEDS_RESEARCH/);
+
+  // RESEARCH_UNLOCKED with shaV2 blocks pre-research shaV1 when STEP_GATE and ASSET_DIR are omitted.
+  fs.writeFileSync(stepPath, JSON.stringify({
+    assetDir, status: 'RESEARCH_UNLOCKED', activePiece: 'eye',
+    gates: { G0: { status: 'PASS' }, G1: { status: 'RESEARCH_UNLOCKED', piece: 'eye', unlockedGuideSha256: shaV2 } },
+    pieces: {
+      mask: { G1: { status: 'PASS', targetSha256: 'a'.repeat(64), ts: '2027-01-01T10:00:00.000Z' } },
+      eye: { G1: { status: 'RESEARCH_UNLOCKED', attempts: 2, unlockedGuideSha256: shaV2 } }
+    }
+  }), 'utf8');
+  assert.equal(invokeDispatch(basePromptNoHeaders(eyeG1Id, 'references/r2-guide-v1.md')).decision, 'deny');
+
+  // Missing prevPartSha256 still blocks when STEP_GATE and ASSET_DIR are omitted; matching shaV2 + prevPartSha256 allows.
+  writeRec(eyeG1Path, {
+    status: 'APPROVED', assetDir, piece: 'eye', gate: 'G1', guideSha256: shaV2,
+    planSession: 'p-1', councilReviews: [{ conversationId: 'c-1', seat: 'art-audio', verdict: 'APPROVE' }, { conversationId: 'c-2', seat: 'art-qa', verdict: 'APPROVE' }]
+  });
+  assert.equal(invokeDispatch(basePromptNoHeaders(eyeG1Id, 'references/r2-guide-v2.md')).decision, 'deny');
+  writeRec(eyeG1Path, {
+    status: 'APPROVED', assetDir, piece: 'eye', gate: 'G1', guideSha256: shaV2, prevPartSha256: 'a'.repeat(64),
+    planSession: 'p-1', councilReviews: [{ conversationId: 'c-1', seat: 'art-audio', verdict: 'APPROVE' }, { conversationId: 'c-2', seat: 'art-qa', verdict: 'APPROVE' }]
+  });
+  assert.equal(invokeDispatch(basePromptNoHeaders(eyeG1Id, 'references/r2-guide-v2.md')).decision, 'allow');
+
+  // Multi-piece isolation: piece 'mask' RESEARCH_UNLOCKED(shaV2) does NOT contaminate fresh piece 'brow'(shaV1), and mask G1 PASS does NOT unlock brow G2.
+  fs.writeFileSync(stepPath, JSON.stringify({
+    assetDir, status: 'RESEARCH_UNLOCKED', activePiece: 'brow',
+    gates: { G0: { status: 'PASS' }, G1: { status: 'RESEARCH_UNLOCKED', piece: 'mask', unlockedGuideSha256: shaV2 } },
+    pieces: { mask: { G1: { status: 'RESEARCH_UNLOCKED', attempts: 2, unlockedGuideSha256: shaV2 } } }
+  }), 'utf8');
+  const browG1Id = `${getStepGateSlug(ws, assetDir)}-brow-g1`;
+  const browG1Path = getPlanCouncilReceiptPath(ws, browG1Id);
+  writeRec(browG1Path, {
+    status: 'APPROVED', assetDir, piece: 'brow', gate: 'G1', guideSha256: shaV1,
+    planSession: 'p-1', councilReviews: [{ conversationId: 'c-1', seat: 'art-audio', verdict: 'APPROVE' }, { conversationId: 'c-2', seat: 'art-qa', verdict: 'APPROVE' }]
+  });
+  assert.equal(invokeDispatch(`${basePromptNoHeaders(browG1Id, 'references/r2-guide-v1.md')}\nASSET_DIR: ${assetDir}\nPIECE: brow\nSTEP_GATE: G1`).decision, 'allow');
+
+  fs.writeFileSync(stepPath, JSON.stringify({
+    assetDir, status: 'PASS', activePiece: 'brow',
+    gates: { G0: { status: 'PASS' }, G1: { status: 'PASS', piece: 'mask' } },
+    pieces: { mask: { G1: { status: 'PASS', targetSha256: 'a'.repeat(64), ts: '2027-01-01T10:00:00.000Z' } } }
+  }), 'utf8');
+  const browG2Id = `${getStepGateSlug(ws, assetDir)}-brow-g2`;
+  const browG2Path = getPlanCouncilReceiptPath(ws, browG2Id);
+  writeRec(browG2Path, {
+    status: 'APPROVED', assetDir, piece: 'brow', gate: 'G2', guideSha256: shaV1, prevPartSha256: 'a'.repeat(64),
+    planSession: 'p-1', councilReviews: [{ conversationId: 'c-1', seat: 'art-audio', verdict: 'APPROVE' }, { conversationId: 'c-2', seat: 'art-qa', verdict: 'APPROVE' }]
+  });
+  assert.equal(invokeDispatch(`${basePromptNoHeaders(browG2Id, 'references/r2-guide-v1.md')}\nASSET_DIR: ${assetDir}\nPIECE: brow\nSTEP_GATE: G2`).decision, 'deny');
+
+  // R2-02: write-guard and art-step-guard deny direct writes by ROLE: engineer to protected .agent-runs state dirs.
+  for (const protectedPath of [
+    '.agent-runs/plan-council/receipt-fake.json',
+    '.agent-runs/step-gates/fake.json',
+    '.agent-runs/art-qa-provenance/file-fake.json'
+  ]) {
+    const wgRes = JSON.parse(runNode(writeGuard, [], {
+      env,
+      input: JSON.stringify({ cwd: ws, lastUserInput: 'ROLE: engineer\nDISPATCH_STAGE: EXECUTE', toolCall: { args: { Path: protectedPath } } })
+    }).stdout);
+    assert.equal(wgRes.decision, 'deny', `write-guard must deny ${protectedPath}`);
+    const agRes = JSON.parse(runNode(artGuard, [], {
+      env,
+      input: JSON.stringify({ cwd: ws, lastUserInput: 'ROLE: engineer\nDISPATCH_STAGE: EXECUTE', toolCall: { args: { Path: protectedPath } } })
+    }).stdout);
+    assert.equal(agRes.decision, 'deny', `art-step-guard must deny ${protectedPath}`);
+  }
+  const wgHandoff = JSON.parse(runNode(writeGuard, [], {
+    env,
+    input: JSON.stringify({ cwd: ws, lastUserInput: 'ROLE: engineer\nDISPATCH_STAGE: EXECUTE', toolCall: { args: { Path: '.agent-runs/handoffs/50-engineer.md' } } })
+  }).stdout);
+  assert.equal(wgHandoff.decision, 'allow');
+
+  // R2-03: Case-insensitive conversationId dedup & collisions, plus invalid convId (':' or '..') rejection.
+  assert.equal(verifyPlanCouncilSession(ws, 'bad:id', 'PLAN').ok, false);
+  assert.equal(verifyPlanCouncilSession(ws, 'a..b', 'PLAN').ok, false);
+  const trPlan = writeTranscriptFile(path.join(ws, 'r2_tr_plan.jsonl'), [
+    { step_index: 0, source: 'SYSTEM', type: 'GENERIC', content: '[Message] content=ROLE: art-audio\nDISPATCH_STAGE: PLAN' }
+  ]);
+  let res = runNode(planCouncil, ['record-session', '--conversation-id', 'bad:id', '--transcript', trPlan, '--json'], { env });
+  assert.equal(res.status, 1);
+  assert.ok(JSON.parse(res.stdout).errors.some(e => /INVALID_CONVERSATION_ID/.test(e)));
+
+  recordPlanCouncilSession(ws, { conversationId: 'plan-case-1', role: 'art-audio', dispatchStage: 'PLAN' });
+  recordPlanCouncilSession(ws, { conversationId: 'council-case-1', role: 'art-audio', dispatchStage: 'COUNCIL_REVIEW', councilSeat: 'TechArt' });
+  recordPlanCouncilSession(ws, { conversationId: 'council-case-2', role: 'art-qa', dispatchStage: 'COUNCIL_REVIEW', councilSeat: 'ArtQA' });
+
+  // Mixed-case duplicate council seat (<uuid> + <UUID>) rejected.
+  res = runNode(planCouncil, [
+    'approve', '--scope', 'case-test', '--step', 's1', '--plan-session', 'plan-case-1',
+    '--council', 'council-case-1:TechArt:APPROVE,COUNCIL-CASE-1:ArtQA:APPROVE',
+    '--guide-ref', 'references/r2-guide-v1.md',
+    '--separation', 'Unoccluded full sphere geometry', '--downstream', 'Rig pivot verified cleanly', '--json'
+  ], { env });
+  assert.equal(res.status, 1);
+  assert.ok(JSON.parse(res.stdout).errors.some(e => /DUPLICATE_COUNCIL_SESSION/.test(e)));
+
+  // Mixed-case PLAN_PRODUCER_COLLISION & COUNCIL_PRODUCER_COLLISION rejected.
+  res = runNode(planCouncil, [
+    'approve', '--scope', 'case-test', '--step', 's2', '--plan-session', 'plan-case-1',
+    '--council', 'council-case-1:TechArt:APPROVE',
+    '--guide-ref', 'references/r2-guide-v1.md',
+    '--separation', 'Unoccluded full sphere geometry', '--downstream', 'Rig pivot verified cleanly', '--json'
+  ], { env: { ...env, STUDIO_CONVERSATION_ID: 'PLAN-CASE-1' } });
+  assert.equal(res.status, 1);
+  assert.ok(JSON.parse(res.stdout).errors.some(e => /PLAN_PRODUCER_COLLISION/.test(e)));
+
+  res = runNode(planCouncil, [
+    'approve', '--scope', 'case-test', '--step', 's3', '--plan-session', 'plan-case-1',
+    '--council', 'council-case-1:TechArt:APPROVE',
+    '--guide-ref', 'references/r2-guide-v1.md',
+    '--separation', 'Unoccluded full sphere geometry', '--downstream', 'Rig pivot verified cleanly', '--json'
+  ], { env: { ...env, STUDIO_CONVERSATION_ID: 'COUNCIL-CASE-1' } });
+  assert.equal(res.status, 1);
+  assert.ok(JSON.parse(res.stdout).errors.some(e => /COUNCIL_PRODUCER_COLLISION/.test(e)));
+
+  // subagent-dispatch-guard rejects mixed-case duplicate council & mixed-case producer collisions.
+  const mixRecId = 'mix-case-receipt';
+  const mixRecPath = getPlanCouncilReceiptPath(ws, mixRecId);
+  writeRec(mixRecPath, {
+    status: 'APPROVED', assetDir: null, piece: null, gate: null, guideSha256: shaV1,
+    planSession: 'p-mix', councilReviews: [{ conversationId: 'c-mix', seat: 'art-audio', verdict: 'APPROVE' }, { conversationId: 'C-MIX', seat: 'art-qa', verdict: 'APPROVE' }]
+  });
+  assert.equal(invokeDispatch(basePromptNoHeaders(mixRecId, 'references/r2-guide-v1.md')).decision, 'deny');
+  writeRec(mixRecPath, {
+    status: 'APPROVED', assetDir: null, piece: null, gate: null, guideSha256: shaV1,
+    planSession: 'p-mix', councilReviews: [{ conversationId: 'c-mix-1', seat: 'art-audio', verdict: 'APPROVE' }, { conversationId: 'c-mix-2', seat: 'art-qa', verdict: 'APPROVE' }]
+  });
+  assert.equal(invokeDispatch(basePromptNoHeaders(mixRecId, 'references/r2-guide-v1.md'), { conversationId: 'P-MIX' }).decision, 'deny');
+  assert.equal(invokeDispatch(basePromptNoHeaders(mixRecId, 'references/r2-guide-v1.md'), { conversationId: 'C-MIX-2' }).decision, 'deny');
+
+  // R2-04: plan-council.mjs approve rejects BLOCKED_NEEDS_RESEARCH and pre-research guide on RESEARCH_UNLOCKED.
+  fs.writeFileSync(stepPath, JSON.stringify({
+    assetDir, status: 'BLOCKED_NEEDS_RESEARCH', activePiece: 'eye',
+    gates: { G0: { status: 'PASS' }, G1: { status: 'BLOCKED_NEEDS_RESEARCH', piece: 'eye' } },
+    pieces: { eye: { G1: { status: 'BLOCKED_NEEDS_RESEARCH', attempts: 2, lockedGuideSha256: shaV1 } } }
+  }), 'utf8');
+  res = runNode(planCouncil, [
+    'approve', '--asset-dir', assetDir, '--piece', 'eye', '--gate', 'G1',
+    '--plan-session', 'plan-case-1', '--council', 'council-case-1:TechArt:APPROVE,council-case-2:ArtQA:APPROVE',
+    '--guide-ref', 'references/r2-guide-v2.md',
+    '--separation', 'Unoccluded full sphere geometry', '--downstream', 'Rig pivot verified cleanly', '--json'
+  ], { env });
+  assert.equal(res.status, 1);
+  assert.ok(JSON.parse(res.stdout).errors.some(e => /BLOCKED_NEEDS_RESEARCH/.test(e)));
+
+  fs.writeFileSync(stepPath, JSON.stringify({
+    assetDir, status: 'RESEARCH_UNLOCKED', activePiece: 'eye',
+    gates: { G0: { status: 'PASS' }, G1: { status: 'RESEARCH_UNLOCKED', piece: 'eye', unlockedGuideSha256: shaV2 } },
+    pieces: { eye: { G1: { status: 'RESEARCH_UNLOCKED', attempts: 2, unlockedGuideSha256: shaV2 } } }
+  }), 'utf8');
+  res = runNode(planCouncil, [
+    'approve', '--asset-dir', assetDir, '--piece', 'eye', '--gate', 'G1',
+    '--plan-session', 'plan-case-1', '--council', 'council-case-1:TechArt:APPROVE,council-case-2:ArtQA:APPROVE',
+    '--guide-ref', 'references/r2-guide-v1.md',
+    '--separation', 'Unoccluded full sphere geometry', '--downstream', 'Rig pivot verified cleanly', '--json'
+  ], { env });
+  assert.equal(res.status, 1);
+  assert.ok(JSON.parse(res.stdout).errors.some(e => /STALE_PRE_RESEARCH_GUIDE/.test(e)));
+
+  res = runNode(planCouncil, [
+    'approve', '--asset-dir', assetDir, '--piece', 'eye', '--gate', 'G1',
+    '--plan-session', 'plan-case-1', '--council', 'council-case-1:TechArt:APPROVE,council-case-2:ArtQA:APPROVE',
+    '--guide-ref', 'references/r2-guide-v2.md',
+    '--separation', 'Unoccluded full sphere geometry', '--downstream', 'Rig pivot verified cleanly', '--json'
+  ], { env });
+  assert.equal(res.status, 0, res.stdout);
+
+  // R2-05: step-gate.mjs G0 preserves unresolved aggregate receipt.status (BLOCKED_NEEDS_RESEARCH / RESEARCH_UNLOCKED / ITERATING).
+  for (const unresolvedStatus of ['BLOCKED_NEEDS_RESEARCH', 'RESEARCH_UNLOCKED', 'ITERATING']) {
+    fs.writeFileSync(stepPath, JSON.stringify({
+      version: 1, slug: getStepGateSlug(ws, assetDir), assetDir, workflow: 'character-fit', activePiece: 'eye',
+      status: unresolvedStatus, updatedAt: new Date().toISOString(),
+      gates: { G0: { status: 'PASS' } },
+      pieces: { eye: { G1: { status: unresolvedStatus, attempts: 2 } } }
+    }), 'utf8');
+    res = runNode(stepGate, ['check', '--workflow', 'character-fit', '--gate', 'G0', '--asset-dir', assetDir, '--piece', 'brow', '--json'], { env });
+    assert.equal(res.status, 0, res.stdout);
+    assert.equal(readStepGateReceipt(ws, assetDir).status, unresolvedStatus, `G0 must preserve ${unresolvedStatus}`);
+
+    res = runNode(stepGate, ['check', '--workflow', 'intake-split', '--gate', 'G0', '--asset-dir', assetDir, '--piece', 'brow', '--json'], { env });
+    assert.equal(res.status, 0, res.stdout);
+    assert.equal(readStepGateReceipt(ws, assetDir).status, unresolvedStatus, `intake-split G0 must preserve ${unresolvedStatus}`);
+  }
+});
+

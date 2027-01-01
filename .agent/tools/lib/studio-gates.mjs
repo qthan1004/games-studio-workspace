@@ -211,13 +211,21 @@ export function sanitizePlanCouncilReceiptId(receiptId) {
     .replace(/^-+|-+$/g, '') || 'receipt';
 }
 
+const VALID_CONV_ID_RE = /^[a-zA-Z0-9._-]+$/;
+
+export function isValidConversationId(conversationId) {
+  const trimmed = String(conversationId || '').trim();
+  return Boolean(trimmed) && VALID_CONV_ID_RE.test(trimmed) && !trimmed.includes('..');
+}
+
 export function getPlanCouncilDir(workspace) {
   const ws = path.resolve(workspace || resolveWorkspace());
   return path.join(ws, '.agent-runs', 'plan-council');
 }
 
 export function getPlanCouncilSessionPath(workspace, conversationId) {
-  return path.join(getPlanCouncilDir(workspace), 'sessions', `session-${sha1(String(conversationId || '')).slice(0, 16)}.json`);
+  const normId = String(conversationId || '').trim().toLowerCase();
+  return path.join(getPlanCouncilDir(workspace), 'sessions', `session-${sha1(normId).slice(0, 16)}.json`);
 }
 
 export function getPlanCouncilReceiptPath(workspace, receiptId) {
@@ -240,15 +248,16 @@ export function extractConversationIdFromPayload(payload) {
 }
 
 export function recordPlanCouncilSession(workspace, { conversationId, role, dispatchStage, councilSeat } = {}) {
-  const convId = String(conversationId || '').trim();
+  const rawConvId = String(conversationId || '').trim();
   const stage = String(dispatchStage || '').trim().toUpperCase();
-  if (!convId || (stage !== 'PLAN' && stage !== 'COUNCIL_REVIEW')) return null;
+  if (!isValidConversationId(rawConvId) || (stage !== 'PLAN' && stage !== 'COUNCIL_REVIEW')) return null;
+  const convId = rawConvId.toLowerCase();
   const sessionPath = getPlanCouncilSessionPath(workspace, convId);
   let prevSeat = '';
   if (fs.existsSync(sessionPath)) {
     try {
       const prev = JSON.parse(fs.readFileSync(sessionPath, 'utf8'));
-      if (prev?.conversationId === convId && prev?.dispatchStage === stage) {
+      if (String(prev?.conversationId || '').trim().toLowerCase() === convId && prev?.dispatchStage === stage) {
         prevSeat = String(prev.councilSeat || '').trim();
       }
     } catch { /* overwrite corrupted session file */ }
@@ -507,39 +516,41 @@ export function detectActiveRoleFromPayload(payload, allowedRoles = null) {
 
 // Verify PLAN or COUNCIL_REVIEW session provenance via recorded session or transcript fallback.
 export function verifyPlanCouncilSession(workspace, conversationId, expectedStage) {
-  const convId = String(conversationId || '').trim();
+  const rawConvId = String(conversationId || '').trim();
   const expected = normalizeDispatchStage(expectedStage);
-  if (!convId) return { ok: false, reason: 'Missing conversationId.' };
-  if (/[\\/]|\.\./.test(convId)) return { ok: false, reason: `Invalid conversationId '${convId}'.` };
+  if (!rawConvId) return { ok: false, reason: 'Missing conversationId.' };
+  if (!isValidConversationId(rawConvId)) return { ok: false, reason: `Invalid conversationId '${rawConvId}'.` };
   if (expected !== 'PLAN' && expected !== 'COUNCIL_REVIEW') {
     return { ok: false, reason: `Invalid expectedStage '${expectedStage}'.` };
   }
 
+  const convId = rawConvId.toLowerCase();
   const sessionPath = getPlanCouncilSessionPath(workspace, convId);
   if (fs.existsSync(sessionPath)) {
     try {
       const rec = JSON.parse(fs.readFileSync(sessionPath, 'utf8'));
-      if (rec?.conversationId === convId && normalizeDispatchStage(rec?.dispatchStage) === expected) {
+      if (String(rec?.conversationId || '').trim().toLowerCase() === convId && normalizeDispatchStage(rec?.dispatchStage) === expected) {
         return { ok: true, meta: rec };
       }
       return {
         ok: false,
         meta: rec,
-        reason: `Session '${convId}' recorded stage '${rec?.dispatchStage || 'unknown'}', expected '${expected}'.`
+        reason: `Session '${rawConvId}' recorded stage '${rec?.dispatchStage || 'unknown'}', expected '${expected}'.`
       };
     } catch (err) {
-      return { ok: false, reason: `Corrupted session file for '${convId}': ${err.message}` };
+      return { ok: false, reason: `Corrupted session file for '${rawConvId}': ${err.message}` };
     }
   }
 
   const transcriptRoot = process.env.STUDIO_TRANSCRIPT_ROOT
     ? path.resolve(process.env.STUDIO_TRANSCRIPT_ROOT)
     : path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
-  const logDir = path.join(transcriptRoot, convId, '.system_generated', 'logs');
-  const candidates = [
-    path.join(logDir, 'transcript_full.jsonl'),
-    path.join(logDir, 'transcript.jsonl')
-  ];
+  const dirNames = rawConvId === convId ? [convId] : [rawConvId, convId];
+  const candidates = [];
+  for (const dName of dirNames) {
+    const logDir = path.join(transcriptRoot, dName, '.system_generated', 'logs');
+    candidates.push(path.join(logDir, 'transcript_full.jsonl'), path.join(logDir, 'transcript.jsonl'));
+  }
   let lastMismatch = null;
   for (const cand of candidates) {
     try {
@@ -565,13 +576,13 @@ export function verifyPlanCouncilSession(workspace, conversationId, expectedStag
     return {
       ok: false,
       meta: lastMismatch,
-      reason: `Transcript for '${convId}' has DISPATCH_STAGE '${lastMismatch.dispatchStage || 'none'}', expected '${expected}'.`
+      reason: `Transcript for '${rawConvId}' has DISPATCH_STAGE '${lastMismatch.dispatchStage || 'none'}', expected '${expected}'.`
     };
   }
 
   return {
     ok: false,
-    reason: `No verified ${expected} session or transcript found for conversationId '${convId}'.`
+    reason: `No verified ${expected} session or transcript found for conversationId '${rawConvId}'.`
   };
 }
 

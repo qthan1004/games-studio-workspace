@@ -87,11 +87,42 @@ function resolvePlanReceiptPath(planReceiptRaw, { workspace, cwd, workspacePaths
   return { path: '', error: null };
 }
 
+function resolvePieceGateState(rec, gateName, pieceName) {
+  if (!rec || !gateName) return null;
+  if (gateName === 'G3') return rec.gates?.G3 || null;
+  if (pieceName && rec.pieces?.[pieceName]?.[gateName]) return rec.pieces[pieceName][gateName];
+  const topGate = rec.gates?.[gateName];
+  if (topGate && (!topGate.piece || !pieceName || topGate.piece === pieceName)) return topGate;
+  return null;
+}
+
+function checkGatePrerequisites(stepRec, gateName, pieceName, label) {
+  if (!gateName || !['G1', 'G2', 'G3'].includes(gateName)) return null;
+  const g0 = stepRec?.gates?.G0?.status || 'MISSING';
+  if (gateName === 'G1' && g0 !== 'PASS') {
+    return `cannot dispatch STEP_GATE G1 for '${label}' until G0 PASS (G0=${g0}).`;
+  }
+  if (gateName === 'G2') {
+    const g1 = resolvePieceGateState(stepRec, 'G1', pieceName)?.status || 'MISSING';
+    if (g0 !== 'PASS' || g1 !== 'PASS') {
+      return `cannot dispatch STEP_GATE G2 for '${label}' until G0 and G1 PASS (G0=${g0}, G1=${g1}).`;
+    }
+  }
+  if (gateName === 'G3') {
+    const g1 = stepRec?.gates?.G1?.status || 'MISSING';
+    const g2 = stepRec?.gates?.G2?.status || 'MISSING';
+    if (g0 !== 'PASS' || g1 !== 'PASS' || g2 !== 'PASS') {
+      return `cannot dispatch STEP_GATE G3 for '${label}' until G0, G1, and G2 PASS (G0=${g0}, G1=${g1}, G2=${g2}).`;
+    }
+  }
+  return null;
+}
+
 function validateApprovedPlanReceipt(receiptPath, {
+  workspace,
   isArtDomain,
   gate,
   piece,
-  effectivePiece,
   assetDir,
   resolvedGuide,
   stepReceipt,
@@ -118,7 +149,9 @@ function validateApprovedPlanReceipt(receiptPath, {
   if (!planSession) {
     return 'PLAN_RECEIPT missing verified non-empty planSession.';
   }
-  if (producerConvId && planSession === producerConvId) {
+  const planSessionNorm = planSession.toLowerCase();
+  const producerConvNorm = String(producerConvId || '').trim().toLowerCase();
+  if (producerConvNorm && planSessionNorm === producerConvNorm) {
     return `PLAN_RECEIPT planSession '${planSession}' collides with Producer conversationId.`;
   }
   const seenConvs = new Set();
@@ -130,16 +163,17 @@ function validateApprovedPlanReceipt(receiptPath, {
     if (verdict !== 'APPROVE') {
       return `PLAN_RECEIPT councilReviews[${i}] verdict is '${verdict || 'missing'}' (all seats must APPROVE).`;
     }
-    if (convId === planSession) {
+    const convNorm = convId.toLowerCase();
+    if (convNorm === planSessionNorm) {
       return `PLAN_RECEIPT councilReviews[${i}] conversationId collides with planSession '${planSession}'.`;
     }
-    if (producerConvId && convId === producerConvId) {
+    if (producerConvNorm && convNorm === producerConvNorm) {
       return `PLAN_RECEIPT councilReviews[${i}] conversationId '${convId}' collides with Producer conversationId.`;
     }
-    if (seenConvs.has(convId)) {
+    if (seenConvs.has(convNorm)) {
       return `PLAN_RECEIPT duplicates council conversationId '${convId}'.`;
     }
-    seenConvs.add(convId);
+    seenConvs.add(convNorm);
   }
   if (assetDir) {
     const recAssetDir = String(receipt.assetDir || '').trim();
@@ -147,10 +181,15 @@ function validateApprovedPlanReceipt(receiptPath, {
       return `PLAN_RECEIPT assetDir '${recAssetDir || 'missing'}' !== dispatched ASSET_DIR '${assetDir}'.`;
     }
   }
+  const effectiveAssetDir = assetDir || (receipt.assetDir ? path.resolve(String(receipt.assetDir).trim()) : '');
+  const effectiveStepReceipt = stepReceipt || (effectiveAssetDir ? readStepGateReceipt(workspace, effectiveAssetDir) : null);
+  const effectiveGate = gate || String(receipt.gate || '').trim().toUpperCase();
+  const effectivePiece = piece || String(receipt.piece || '').trim() || effectiveStepReceipt?.activePiece || '';
+
   if (gate && String(receipt.gate || '').trim().toUpperCase() !== gate) {
     return `PLAN_RECEIPT gate '${receipt.gate || 'missing'}' !== dispatched STEP_GATE '${gate}'.`;
   }
-  const requiredPiece = piece || (assetDir ? effectivePiece : '');
+  const requiredPiece = piece || (assetDir ? (effectiveStepReceipt?.activePiece || '') : '');
   if (requiredPiece && String(receipt.piece || '').trim() !== requiredPiece) {
     return `PLAN_RECEIPT piece '${receipt.piece || 'missing'}' !== expected piece '${requiredPiece}'.`;
   }
@@ -162,22 +201,30 @@ function validateApprovedPlanReceipt(receiptPath, {
   if (actualGuideSha !== receiptGuideSha) {
     return `PLAN_RECEIPT guideSha256 '${receiptGuideSha}' is stale against current GUIDE_REF SHA-256 '${actualGuideSha}'; re-run plan-council.mjs approve.`;
   }
-  if (assetDir && stepReceipt) {
-    const effectiveGate = gate || String(receipt.gate || '').trim().toUpperCase();
-    const targetState = (effectiveGate && effectivePiece && stepReceipt.pieces?.[effectivePiece]?.[effectiveGate]) ||
-      (effectiveGate && stepReceipt.gates?.[effectiveGate]) ||
-      null;
-    if (targetState && (targetState.status === 'RESEARCH_UNLOCKED' || targetState.unlockedGuideSha256)) {
-      const unlockedSha = String(targetState.unlockedGuideSha256 || '').trim().toLowerCase();
-      if (!unlockedSha || actualGuideSha !== unlockedSha || receiptGuideSha !== unlockedSha) {
-        return `PLAN_RECEIPT and GUIDE_REF must match post-research unlockedGuideSha256 '${unlockedSha || 'missing'}'; re-run plan-council.mjs approve with the updated guide.`;
-      }
+  if (effectiveAssetDir) {
+    if (effectiveGate) {
+      const prereqErr = checkGatePrerequisites(effectiveStepReceipt, effectiveGate, effectivePiece, effectiveAssetDir);
+      if (prereqErr) return prereqErr;
     }
-    const prevPart = findLatestPrevPassingPart(stepReceipt, effectivePiece);
-    if (prevPart) {
-      const recPrevSha = String(receipt.prevPartSha256 || '').trim().toLowerCase();
-      if (recPrevSha !== prevPart.targetSha256) {
-        return `PLAN_RECEIPT prevPartSha256 '${recPrevSha || 'missing'}' !== latest passing part '${prevPart.piece}' (${prevPart.gate}) targetSha256 '${prevPart.targetSha256}'; re-run plan-council.mjs approve with --prev-part-sha256.`;
+    if (effectiveStepReceipt) {
+      const targetState = resolvePieceGateState(effectiveStepReceipt, effectiveGate, effectivePiece);
+      const isBlockedResearch = targetState?.status === 'BLOCKED_NEEDS_RESEARCH' ||
+        (!targetState && !effectivePiece && effectiveStepReceipt.status === 'BLOCKED_NEEDS_RESEARCH');
+      if (isBlockedResearch) {
+        return `'${effectiveAssetDir}' (${effectiveGate || 'gate'}${effectivePiece ? `/${effectivePiece}` : ''}) is BLOCKED_NEEDS_RESEARCH. Run task-workflow-research, update the guide, execute step-gate.mjs unlock-research, and re-run plan-council.mjs approve before EXECUTE.`;
+      }
+      if (targetState && (targetState.status === 'RESEARCH_UNLOCKED' || targetState.unlockedGuideSha256)) {
+        const unlockedSha = String(targetState.unlockedGuideSha256 || '').trim().toLowerCase();
+        if (!unlockedSha || actualGuideSha !== unlockedSha || receiptGuideSha !== unlockedSha) {
+          return `PLAN_RECEIPT and GUIDE_REF must match post-research unlockedGuideSha256 '${unlockedSha || 'missing'}'; re-run plan-council.mjs approve with the updated guide.`;
+        }
+      }
+      const prevPart = findLatestPrevPassingPart(effectiveStepReceipt, effectivePiece);
+      if (prevPart) {
+        const recPrevSha = String(receipt.prevPartSha256 || '').trim().toLowerCase();
+        if (recPrevSha !== prevPart.targetSha256) {
+          return `PLAN_RECEIPT prevPartSha256 '${recPrevSha || 'missing'}' !== latest passing part '${prevPart.piece}' (${prevPart.gate}) targetSha256 '${prevPart.targetSha256}'; re-run plan-council.mjs approve with --prev-part-sha256.`;
+        }
       }
     }
   }
@@ -361,12 +408,11 @@ process.stdin.on('end', () => {
         return deny(`Subagent Dispatch Guard: Point ${requiredPoint} writer role '${role}' requires DISPATCH_STAGE: PLAN | COUNCIL_REVIEW | EXECUTE.`);
       }
       if (dispatchStage === 'EXECUTE') {
-        if (resolvedAssetDir && stepGate) {
-          const effectivePiece = piece || stepReceipt?.activePiece || '';
-          const isBlockedResearch =
-            stepReceipt?.status === 'BLOCKED_NEEDS_RESEARCH' ||
-            stepReceipt?.gates?.[stepGate]?.status === 'BLOCKED_NEEDS_RESEARCH' ||
-            (effectivePiece && stepReceipt?.pieces?.[effectivePiece]?.[stepGate]?.status === 'BLOCKED_NEEDS_RESEARCH');
+        if (resolvedAssetDir && stepGate && stepReceipt) {
+          const effectivePiece = piece || stepReceipt.activePiece || '';
+          const targetState = resolvePieceGateState(stepReceipt, stepGate, effectivePiece);
+          const isBlockedResearch = targetState?.status === 'BLOCKED_NEEDS_RESEARCH' ||
+            (!targetState && !effectivePiece && stepReceipt.status === 'BLOCKED_NEEDS_RESEARCH');
           if (isBlockedResearch) {
             return deny(
               `Subagent Dispatch Guard: '${assetDirMatch[1].trim()}' (${stepGate}${effectivePiece ? `/${effectivePiece}` : ''}) is BLOCKED_NEEDS_RESEARCH. Run task-workflow-research, update the guide, execute step-gate.mjs unlock-research, and re-run plan-council.mjs approve before EXECUTE.`
@@ -378,7 +424,6 @@ process.stdin.on('end', () => {
         if (!resolvedGuide || !fs.statSync(resolvedGuide).isFile()) {
           return deny(`Subagent Dispatch Guard: DISPATCH_STAGE EXECUTE requires an existing GUIDE_REF: file (got '${guideRefRaw || 'missing'}').`);
         }
-        const effectivePiece = piece || stepReceipt?.activePiece || '';
         const producerConvId = extractConversationIdFromPayload(payload);
         const receiptLookup = resolvePlanReceiptPath(planReceiptRaw, {
           workspace,
@@ -393,10 +438,10 @@ process.stdin.on('end', () => {
           return deny(`Subagent Dispatch Guard: ${receiptLookup.error}`);
         }
         const receiptErr = validateApprovedPlanReceipt(receiptLookup.path, {
+          workspace,
           isArtDomain,
           gate: stepGate,
           piece,
-          effectivePiece,
           assetDir: resolvedAssetDir,
           resolvedGuide,
           stepReceipt,
@@ -418,26 +463,17 @@ process.stdin.on('end', () => {
 
     if (resolvedAssetDir && stepGate) {
       const effectivePiece = piece || stepReceipt?.activePiece || '';
-      const isBlockedResearch =
-        stepReceipt?.status === 'BLOCKED_NEEDS_RESEARCH' ||
-        stepReceipt?.gates?.[stepGate]?.status === 'BLOCKED_NEEDS_RESEARCH' ||
-        (effectivePiece && stepReceipt?.pieces?.[effectivePiece]?.[stepGate]?.status === 'BLOCKED_NEEDS_RESEARCH');
+      const targetState = resolvePieceGateState(stepReceipt, stepGate, effectivePiece);
+      const isBlockedResearch = targetState?.status === 'BLOCKED_NEEDS_RESEARCH' ||
+        (!targetState && !effectivePiece && stepReceipt?.status === 'BLOCKED_NEEDS_RESEARCH');
       if (isBlockedResearch) {
         return deny(
           `Subagent Dispatch Guard: '${assetDirMatch[1].trim()}' (${stepGate}${effectivePiece ? `/${effectivePiece}` : ''}) is BLOCKED_NEEDS_RESEARCH. Run task-workflow-research, update the guide, execute step-gate.mjs unlock-research, and re-run plan-council.mjs approve.`
         );
       }
-      const g0 = stepReceipt?.gates?.G0?.status || 'MISSING';
-      const g1 = stepReceipt?.gates?.G1?.status || 'MISSING';
-      const g2 = stepReceipt?.gates?.G2?.status || 'MISSING';
-      if (stepGate === 'G1' && g0 !== 'PASS') {
-        return deny(`Subagent Dispatch Guard: cannot dispatch STEP_GATE G1 for '${assetDirMatch[1].trim()}' until G0 PASS (G0=${g0}).`);
-      }
-      if (stepGate === 'G2' && (g0 !== 'PASS' || g1 !== 'PASS')) {
-        return deny(`Subagent Dispatch Guard: cannot dispatch STEP_GATE G2 for '${assetDirMatch[1].trim()}' until G0 and G1 PASS (G0=${g0}, G1=${g1}).`);
-      }
-      if (stepGate === 'G3' && (g0 !== 'PASS' || g1 !== 'PASS' || g2 !== 'PASS')) {
-        return deny(`Subagent Dispatch Guard: cannot dispatch STEP_GATE G3 for '${assetDirMatch[1].trim()}' until G0, G1, and G2 PASS (G0=${g0}, G1=${g1}, G2=${g2}).`);
+      const prereqErr = checkGatePrerequisites(stepReceipt, stepGate, effectivePiece, assetDirMatch[1].trim());
+      if (prereqErr) {
+        return deny(`Subagent Dispatch Guard: ${prereqErr}`);
       }
     }
 

@@ -12,6 +12,7 @@ import {
 } from '../tools/lib/studio-gates.mjs';
 
 const QC_EVIDENCE_ARTIFACT_RE = /(^|\/)qc_evidence\/[^/]+\.(?:md|qa\.json)$/i;
+const PROTECTED_RUN_STATE_RE = /(^|\/)\.agent-runs\/(?:plan-council|step-gates|art-qa-provenance)(?:\/|$)/i;
 
 const ROLE_RULES = {
   qa: { allow: [], denyAll: true },
@@ -106,6 +107,13 @@ process.stdin.on('end', () => {
     const absPath = path.resolve(baseDir, targetRaw);
     const normPath = absPath.replace(/\\/g, '/');
     const baseName = path.basename(normPath);
+
+    if (PROTECTED_RUN_STATE_RE.test(normPath)) {
+      return respond({
+        decision: 'deny',
+        reason: `Write Guard: direct edits to protected runtime state (${targetRaw}) are forbidden; use Studio CLI tools/hooks.`
+      });
+    }
 
     if (/^\.env(\..+)?$/i.test(baseName) && !/^\.env\.example$/i.test(baseName)) {
       return respond({

@@ -1230,7 +1230,7 @@ if (gate === 'G0') {
     receipt.activePiece = piece;
     receipt.updatedAt = ts;
     receipt.gates.G0 = { status: 'PASS', mode: 'splitting', activePiece: piece, rgbaPartsFound: validRgba.length, ts };
-    receipt.status = 'PASS';
+    receipt.status = resolveAggregateStatusAfterPass(receipt);
     writeReceipt(receiptPath, receipt);
     outputAndExit({ ok: true, command: 'check', gate: 'G0', status: 'PASS', mode: 'splitting', activePiece: piece, rgbaPartsFound: validRgba.length, sampleInfo, receiptPath }, 0, asJson);
   }
@@ -1259,7 +1259,7 @@ if (gate === 'G0') {
   }
 
   receipt.gates.G0 = { status: 'PASS', activePiece: piece, rgbaPartsFound: validRgba.length, ...(hairMethod ? { hairMethod } : {}), ts };
-  receipt.status = 'PASS';
+  receipt.status = resolveAggregateStatusAfterPass(receipt);
   writeReceipt(receiptPath, receipt);
   outputAndExit({
     ok: true,

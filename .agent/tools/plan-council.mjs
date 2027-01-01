@@ -9,6 +9,7 @@ import {
   getPlanCouncilReceiptPath,
   getStepGateReceiptPath,
   getStepGateSlug,
+  isValidConversationId,
   readDispatchMetaFromTranscriptHead,
   readStepGateReceipt,
   recordPlanCouncilSession,
@@ -119,8 +120,8 @@ if (command === 'record-session') {
   if (!convId || !transcriptRaw) {
     outputAndExit({ ok: false, command, status: 'ERROR', errors: ['record-session requires --conversation-id <id> and --transcript <path>.'] }, 2, asJson);
   }
-  if (/[\\/]|\.\./.test(convId)) {
-    outputAndExit({ ok: false, command, status: 'REJECTED', errors: [`INVALID_CONVERSATION_ID: '${convId}' cannot contain path separators or '..'.`] }, 1, asJson);
+  if (!isValidConversationId(convId)) {
+    outputAndExit({ ok: false, command, status: 'REJECTED', errors: [`INVALID_CONVERSATION_ID: '${convId}' must match /^[a-zA-Z0-9._-]+$/ without '..'.`] }, 1, asJson);
   }
   const transcriptPath = path.isAbsolute(transcriptRaw)
     ? path.resolve(transcriptRaw)
@@ -233,7 +234,9 @@ if (councilItems.length < minSeats) {
 }
 
 const producerConvId = String(process.env.STUDIO_CONVERSATION_ID || '').trim();
-if (producerConvId && planSession && planSession === producerConvId) {
+const planSessionNorm = planSession.toLowerCase();
+const producerConvNorm = producerConvId.toLowerCase();
+if (producerConvNorm && planSessionNorm && planSessionNorm === producerConvNorm) {
   errors.push(`PLAN_PRODUCER_COLLISION: planSession '${planSession}' matches Producer STUDIO_CONVERSATION_ID.`);
 }
 const seenCouncilConvs = new Set();
@@ -249,32 +252,33 @@ for (let i = 0; i < councilItems.length; i++) {
   const convId = parts[0].trim();
   const verdict = parts[parts.length - 1].trim().toUpperCase();
   const seat = parts.slice(1, -1).join(':').trim();
-  if (!convId || !seat || !VALID_VERDICTS.has(verdict)) {
-    errors.push(`INVALID_COUNCIL_ENTRY: '${rawEntry}' requires non-empty convId, seat, and verdict in APPROVE|REVISE|NEEDS_RESEARCH.`);
+  if (!convId || !seat || !VALID_VERDICTS.has(verdict) || !isValidConversationId(convId)) {
+    errors.push(`INVALID_COUNCIL_ENTRY: '${rawEntry}' requires valid convId (/^[a-zA-Z0-9._-]+$/), seat, and verdict in APPROVE|REVISE|NEEDS_RESEARCH.`);
     continue;
   }
 
+  const convNorm = convId.toLowerCase();
   const councilCheck = verifyPlanCouncilSession(ws, convId, 'COUNCIL_REVIEW');
   if (!councilCheck.ok) {
     errors.push(`PROVENANCE_MISSING_COUNCIL_SESSION: seat '${seat}' (${convId}) — ${councilCheck.reason}`);
   }
-  if (planSession && convId === planSession) {
+  if (planSessionNorm && convNorm === planSessionNorm) {
     errors.push(`COUNCIL_AUTHOR_COLLISION: council session '${convId}' matches planSession '${planSession}'.`);
   }
-  if (producerConvId && convId === producerConvId) {
+  if (producerConvNorm && convNorm === producerConvNorm) {
     errors.push(`COUNCIL_PRODUCER_COLLISION: council session '${convId}' matches Producer STUDIO_CONVERSATION_ID.`);
   }
-  if (seenCouncilConvs.has(convId)) {
+  if (seenCouncilConvs.has(convNorm)) {
     errors.push(`DUPLICATE_COUNCIL_SESSION: council session '${convId}' cannot be reused across multiple seats.`);
   } else {
-    seenCouncilConvs.add(convId);
+    seenCouncilConvs.add(convNorm);
   }
   if (verdict !== 'APPROVE') {
     errors.push(`COUNCIL_BLOCKER_UNRESOLVED: seat '${seat}' returned '${verdict}' (all seats must APPROVE).`);
   }
 
   councilReviews.push({
-    conversationId: convId,
+    conversationId: convNorm,
     seat,
     verdict,
     role: councilCheck.meta?.role || ''
@@ -303,6 +307,28 @@ if (downstream.replace(/\s+/g, '').length < 12) {
 
 let prevPart = null;
 if (assetDir && stepReceipt) {
+  if (VALID_GATES.has(gate)) {
+    const targetState = gate === 'G3'
+      ? (stepReceipt.gates?.G3 || null)
+      : (
+          (piece && stepReceipt.pieces?.[piece]?.[gate]) ||
+          (stepReceipt.gates?.[gate] && (!stepReceipt.gates[gate].piece || !piece || stepReceipt.gates[gate].piece === piece)
+            ? stepReceipt.gates[gate]
+            : null)
+        );
+    if (targetState?.status === 'BLOCKED_NEEDS_RESEARCH') {
+      errors.push(
+        `BLOCKED_NEEDS_RESEARCH: target ${gate}${piece ? ` (${piece})` : ''} is blocked for research; update the guide and run step-gate.mjs unlock-research before plan-council.mjs approve.`
+      );
+    } else if (targetState && (targetState.status === 'RESEARCH_UNLOCKED' || targetState.unlockedGuideSha256)) {
+      const unlockedSha = String(targetState.unlockedGuideSha256 || '').trim().toLowerCase();
+      if (!unlockedSha || !guideSha256 || guideSha256.toLowerCase() !== unlockedSha) {
+        errors.push(
+          `STALE_PRE_RESEARCH_GUIDE: target ${gate}${piece ? ` (${piece})` : ''} requires guide SHA-256 matching unlockedGuideSha256 '${unlockedSha || 'missing'}', got '${guideSha256 || 'missing'}'.`
+        );
+      }
+    }
+  }
   prevPart = findLatestPrevPassingPart(stepReceipt, piece);
   if (prevPart && providedPrevSha !== prevPart.targetSha256) {
     errors.push(
@@ -331,7 +357,7 @@ const receipt = {
   gate: gate || null,
   scope: scope || null,
   step: step || null,
-  planSession,
+  planSession: planSessionNorm,
   councilReviews,
   guideRef,
   guidePath: resolvedGuidePath,
