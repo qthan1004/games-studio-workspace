@@ -26,6 +26,7 @@ const PIECE_RE = /^[a-zA-Z0-9_.-]+$/;
 const USAGE = `Usage:
   node step-gate.mjs check --workflow <intake-split|modular-3d|character-fit|hair-npr> --gate <G0|G1|G2|G3> --asset-dir <dir> [options]
   node step-gate.mjs status --asset-dir <dir> [--json]
+  node step-gate.mjs unlock-research --asset-dir <dir> [--piece <piece>] --gate <G1|G2|G3> --guide-ref <path> --hypothesis "<text>" [--json]
   node step-gate.mjs reset-andon --asset-dir <dir> [--piece <piece>] [--gate <G1|G2|G3>] --reason "<text>" [--json]
   node step-gate.mjs prune-qc --asset-dir <dir> --approved [--dry-run] [--json]
 `;
@@ -546,6 +547,33 @@ function isValidReopenReport(data) {
   return Number.isInteger(data.non_manifold_edges) && data.non_manifold_edges === 0 && Number(data.material_count) > 0;
 }
 
+function resolveGuideRefFile(ws, assetDir, rawRef) {
+  const ref = String(rawRef || '').trim();
+  if (!ref) return { guideRef: '', guidePath: '', guideSha256: null, exists: false };
+  const filePart = ref.replace(/#.*$/, '').replace(/@[^/\\]*$/, '').trim();
+  if (!filePart) return { guideRef: ref, guidePath: '', guideSha256: null, exists: false };
+  const candidates = path.isAbsolute(filePart)
+    ? [path.resolve(filePart)]
+    : [
+        path.resolve(ws, filePart),
+        path.resolve(process.cwd(), filePart),
+        ...(assetDir ? [path.resolve(assetDir, filePart)] : [])
+      ];
+  for (const cand of candidates) {
+    try {
+      if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
+        return {
+          guideRef: ref,
+          guidePath: cand,
+          guideSha256: sha256Bytes(fs.readFileSync(cand)),
+          exists: true
+        };
+      }
+    } catch { /* try next candidate */ }
+  }
+  return { guideRef: ref, guidePath: '', guideSha256: null, exists: false };
+}
+
 function readJsonSafe(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return null;
   try {
@@ -775,6 +803,8 @@ const { values, positionals } = parseArgs({
     proof: { type: 'string' },
     'qc-pair': { type: 'string' },
     submission: { type: 'string' },
+    'guide-ref': { type: 'string' },
+    hypothesis: { type: 'string' },
     reason: { type: 'string' },
     'replay-a': { type: 'string' },
     'replay-b': { type: 'string' },
@@ -802,8 +832,8 @@ const assetDirRaw = values['asset-dir'] || values.asset || '';
 const asJson = Boolean(values.json);
 const workspace = resolveWorkspace();
 
-if (!['check', 'status', 'prune-qc', 'reset-andon'].includes(command)) {
-  outputAndExit({ ok: false, command, status: 'ERROR', errors: [`Unknown subcommand '${command}'. Expected check, status, reset-andon, or prune-qc.`] }, 2, asJson);
+if (!['check', 'status', 'prune-qc', 'reset-andon', 'unlock-research'].includes(command)) {
+  outputAndExit({ ok: false, command, status: 'ERROR', errors: [`Unknown subcommand '${command}'. Expected check, status, unlock-research, reset-andon, or prune-qc.`] }, 2, asJson);
 }
 
 if (!assetDirRaw) {
@@ -822,6 +852,114 @@ if (command === 'status') {
   outputAndExit({ ok: true, command: 'status', exists: true, receiptPath, ...receipt }, 0, asJson);
 }
 
+if (command === 'unlock-research') {
+  const targetGate = String(values.gate || '').trim().toUpperCase();
+  const guideRefRaw = String(values['guide-ref'] || '').trim();
+  const hypothesis = String(values.hypothesis || '').trim();
+  if (!['G1', 'G2', 'G3'].includes(targetGate) || !guideRefRaw || !hypothesis) {
+    outputAndExit({
+      ok: false,
+      command: 'unlock-research',
+      status: 'ERROR',
+      errors: ['unlock-research requires --gate <G1|G2|G3>, --guide-ref <path>, and --hypothesis "<text>".']
+    }, 2, asJson);
+  }
+  const existing = readStepGateReceipt(workspace, assetDir);
+  if (!existing) {
+    outputAndExit({ ok: false, command: 'unlock-research', status: 'BLOCKED', errors: ['No step-gate receipt found for this asset directory.'] }, 1, asJson);
+  }
+  const targetPiece = targetGate === 'G3'
+    ? ''
+    : String(values.piece || existing.gates?.[targetGate]?.piece || existing.activePiece || '').trim();
+  const pieceState = targetPiece ? existing.pieces?.[targetPiece]?.[targetGate] : null;
+  const gateState = existing.gates?.[targetGate];
+  const currentState = pieceState || gateState;
+  if (currentState?.status !== 'BLOCKED_NEEDS_RESEARCH') {
+    outputAndExit({
+      ok: false,
+      command: 'unlock-research',
+      gate: targetGate,
+      piece: targetPiece || null,
+      status: 'BLOCKED',
+      errors: [`Target ${targetGate}${targetPiece ? ` (${targetPiece})` : ''} is not BLOCKED_NEEDS_RESEARCH (current: ${currentState?.status || 'MISSING'}).`]
+    }, 1, asJson);
+  }
+  const guideInfo = resolveGuideRefFile(workspace, assetDir, guideRefRaw);
+  if (!guideInfo.exists || !guideInfo.guideSha256) {
+    outputAndExit({
+      ok: false,
+      command: 'unlock-research',
+      gate: targetGate,
+      piece: targetPiece || null,
+      status: 'BLOCKED',
+      errors: [`GUIDE_REF_NOT_FOUND: guide file could not be resolved from '${guideRefRaw}'.`]
+    }, 1, asJson);
+  }
+  const prevLocked = currentState.lockedGuideSha256 || gateState?.lockedGuideSha256 || null;
+  if (prevLocked && guideInfo.guideSha256 === prevLocked) {
+    outputAndExit({
+      ok: false,
+      command: 'unlock-research',
+      gate: targetGate,
+      piece: targetPiece || null,
+      status: 'BLOCKED_NEEDS_RESEARCH',
+      lockedGuideSha256: prevLocked,
+      errors: [`GUIDE_UNCHANGED: guide SHA-256 '${guideInfo.guideSha256}' matches lockedGuideSha256; update the guide with research findings before unlocking.`]
+    }, 1, asJson);
+  }
+  const stamp = new Date().toISOString();
+  const preservedAttempts = Number(currentState.attempts) || 0;
+  const preservedFails = currentState.consecutiveFails !== undefined ? Number(currentState.consecutiveFails) : preservedAttempts;
+  const unlockedPatch = {
+    status: 'RESEARCH_UNLOCKED',
+    researchRequired: false,
+    attempts: preservedAttempts,
+    consecutiveFails: preservedFails,
+    unlockedGuideRef: guideInfo.guideRef,
+    unlockedGuideSha256: guideInfo.guideSha256,
+    guideRef: guideInfo.guideRef,
+    guideSha256: guideInfo.guideSha256,
+    ts: stamp
+  };
+  if (targetPiece && existing.pieces?.[targetPiece]?.[targetGate]) {
+    existing.pieces[targetPiece][targetGate] = { ...existing.pieces[targetPiece][targetGate], ...unlockedPatch };
+  }
+  if (existing.gates?.[targetGate] && (!targetPiece || !existing.gates[targetGate].piece || existing.gates[targetGate].piece === targetPiece)) {
+    existing.gates[targetGate] = { ...existing.gates[targetGate], ...unlockedPatch };
+  }
+  existing.researchHistory = Array.isArray(existing.researchHistory) ? existing.researchHistory : [];
+  existing.researchHistory.push({
+    gate: targetGate,
+    piece: targetPiece || null,
+    prevLockedGuideSha256: prevLocked,
+    unlockedGuideRef: guideInfo.guideRef,
+    unlockedGuideSha256: guideInfo.guideSha256,
+    hypothesis,
+    ts: stamp
+  });
+  const anyBlocked = Object.values(existing.gates || {}).some(g => g?.status === 'BLOCKED_NEEDS_RESEARCH') ||
+    Object.values(existing.pieces || {}).some(p => p?.G1?.status === 'BLOCKED_NEEDS_RESEARCH' || p?.G2?.status === 'BLOCKED_NEEDS_RESEARCH');
+  const anyIterating = Object.values(existing.gates || {}).some(g => g?.status === 'ITERATING') ||
+    Object.values(existing.pieces || {}).some(p => p?.G1?.status === 'ITERATING' || p?.G2?.status === 'ITERATING');
+  existing.status = anyBlocked ? 'BLOCKED_NEEDS_RESEARCH' : (anyIterating ? 'ITERATING' : 'RESEARCH_UNLOCKED');
+  existing.updatedAt = stamp;
+  writeReceipt(receiptPath, existing);
+  outputAndExit({
+    ok: true,
+    command: 'unlock-research',
+    gate: targetGate,
+    piece: targetPiece || null,
+    status: 'RESEARCH_UNLOCKED',
+    attempts: preservedAttempts,
+    prevLockedGuideSha256: prevLocked,
+    unlockedGuideRef: guideInfo.guideRef,
+    unlockedGuideSha256: guideInfo.guideSha256,
+    hypothesis,
+    researchHistory: existing.researchHistory,
+    receiptPath
+  }, 0, asJson);
+}
+
 if (command === 'reset-andon') {
   const reason = String(values.reason || '').trim();
   if (!reason) {
@@ -833,7 +971,7 @@ if (command === 'reset-andon') {
   }
   const targetGate = values.gate
     ? String(values.gate).toUpperCase()
-    : (['G3', 'G2', 'G1'].find(g => existing.gates?.[g]?.status === 'ITERATING' || Number(existing.gates?.[g]?.attempts) > 0) || 'G1');
+    : (['G3', 'G2', 'G1'].find(g => existing.gates?.[g]?.status === 'ITERATING' || existing.gates?.[g]?.status === 'BLOCKED_NEEDS_RESEARCH' || Number(existing.gates?.[g]?.attempts) > 0) || 'G1');
   if (!['G1', 'G2', 'G3'].includes(targetGate)) {
     outputAndExit({ ok: false, command: 'reset-andon', status: 'ERROR', errors: [`Invalid --gate '${values.gate}'. Expected G1, G2, or G3.`] }, 2, asJson);
   }
@@ -848,10 +986,12 @@ if (command === 'reset-andon') {
   existing.andonHistory.push({ gate: targetGate, piece: targetPiece || null, prevAttempts, reason, ts: stamp });
   if (existing.gates?.[targetGate]) {
     existing.gates[targetGate].attempts = 0;
+    existing.gates[targetGate].consecutiveFails = 0;
     existing.gates[targetGate].andonRecommended = false;
   }
   if (targetPiece && existing.pieces?.[targetPiece]?.[targetGate]) {
     existing.pieces[targetPiece][targetGate].attempts = 0;
+    existing.pieces[targetPiece][targetGate].consecutiveFails = 0;
     existing.pieces[targetPiece][targetGate].andonRecommended = false;
   }
   existing.updatedAt = stamp;
@@ -884,20 +1024,20 @@ if (command === 'prune-qc') {
   if (!existingReceipt) {
     g4Blockers.push('No step-gate receipt found; at least one of G1..G3 must PASS before G4 prune-qc.');
   } else {
-    if (existingReceipt.status === 'ITERATING') {
-      g4Blockers.push('Receipt status is ITERATING; resolve active gate failures before G4 prune-qc.');
+    if (existingReceipt.status === 'ITERATING' || existingReceipt.status === 'BLOCKED_NEEDS_RESEARCH' || existingReceipt.status === 'RESEARCH_UNLOCKED') {
+      g4Blockers.push(`Receipt status is ${existingReceipt.status}; resolve active gate failures before G4 prune-qc.`);
     }
     if (existingReceipt.gates?.G0?.status === 'BLOCKED_NEEDS_SPLITTING' || existingReceipt.status === 'BLOCKED_NEEDS_SPLITTING') {
       g4Blockers.push('G0 status is BLOCKED_NEEDS_SPLITTING; cannot run G4 prune-qc.');
     }
     for (const [gKey, gVal] of Object.entries(existingReceipt.gates || {})) {
-      if (gVal?.status === 'ITERATING' || gVal?.status === 'BLOCKED_NEEDS_SPLITTING') {
+      if (gVal?.status === 'ITERATING' || gVal?.status === 'BLOCKED_NEEDS_SPLITTING' || gVal?.status === 'BLOCKED_NEEDS_RESEARCH' || gVal?.status === 'RESEARCH_UNLOCKED') {
         g4Blockers.push(`Gate ${gKey} status is ${gVal.status}; cannot run G4 prune-qc.`);
       }
     }
     for (const [pName, pGates] of Object.entries(existingReceipt.pieces || {})) {
       for (const [gKey, gVal] of Object.entries(pGates || {})) {
-        if (gVal?.status === 'ITERATING' || gVal?.status === 'BLOCKED_NEEDS_SPLITTING') {
+        if (gVal?.status === 'ITERATING' || gVal?.status === 'BLOCKED_NEEDS_SPLITTING' || gVal?.status === 'BLOCKED_NEEDS_RESEARCH' || gVal?.status === 'RESEARCH_UNLOCKED') {
           g4Blockers.push(`Piece '${pName}' gate ${gKey} status is ${gVal.status}; cannot run G4 prune-qc.`);
         }
       }
@@ -1023,7 +1163,20 @@ function invalidatePieceDownstream(rec, pieceName, stamp) {
 }
 
 function hasAnyPieceIterating(rec) {
-  return Object.values(rec.pieces || {}).some(p => p?.G1?.status === 'ITERATING' || p?.G2?.status === 'ITERATING');
+  const unresolved = new Set(['ITERATING', 'BLOCKED_NEEDS_RESEARCH', 'RESEARCH_UNLOCKED']);
+  return Object.values(rec.pieces || {}).some(
+    p => unresolved.has(p?.G1?.status) || unresolved.has(p?.G2?.status)
+  );
+}
+
+function resolveAggregateStatusAfterPass(rec) {
+  const hasStatus = target =>
+    Object.values(rec.pieces || {}).some(p => p?.G1?.status === target || p?.G2?.status === target) ||
+    Object.values(rec.gates || {}).some(g => g?.status === target);
+  if (hasStatus('BLOCKED_NEEDS_RESEARCH')) return 'BLOCKED_NEEDS_RESEARCH';
+  if (hasStatus('ITERATING')) return 'ITERATING';
+  if (hasStatus('RESEARCH_UNLOCKED')) return 'RESEARCH_UNLOCKED';
+  return 'PASS';
 }
 
 function checkPieceReadyForG3(rec, pieceName, label) {
@@ -1077,7 +1230,7 @@ if (gate === 'G0') {
     receipt.activePiece = piece;
     receipt.updatedAt = ts;
     receipt.gates.G0 = { status: 'PASS', mode: 'splitting', activePiece: piece, rgbaPartsFound: validRgba.length, ts };
-    receipt.status = 'PASS';
+    receipt.status = resolveAggregateStatusAfterPass(receipt);
     writeReceipt(receiptPath, receipt);
     outputAndExit({ ok: true, command: 'check', gate: 'G0', status: 'PASS', mode: 'splitting', activePiece: piece, rgbaPartsFound: validRgba.length, sampleInfo, receiptPath }, 0, asJson);
   }
@@ -1106,7 +1259,7 @@ if (gate === 'G0') {
   }
 
   receipt.gates.G0 = { status: 'PASS', activePiece: piece, rgbaPartsFound: validRgba.length, ...(hairMethod ? { hairMethod } : {}), ts };
-  receipt.status = 'PASS';
+  receipt.status = resolveAggregateStatusAfterPass(receipt);
   writeReceipt(receiptPath, receipt);
   outputAndExit({
     ok: true,
@@ -1136,6 +1289,22 @@ if (gate === 'G1') {
   const piece = String(values.piece || receipt.activePiece || '').trim();
   if (!piece || !PIECE_RE.test(piece)) {
     outputAndExit({ ok: false, command: 'check', gate: 'G1', status: 'BLOCKED', errors: ['G1 requires valid --piece or activePiece from G0.'] }, 1, asJson);
+  }
+  if (receipt.pieces?.[piece]?.G1?.status === 'BLOCKED_NEEDS_RESEARCH') {
+    const blockedState = receipt.pieces[piece].G1;
+    outputAndExit({
+      ok: false,
+      command: 'check',
+      gate: 'G1',
+      status: 'BLOCKED_NEEDS_RESEARCH',
+      piece,
+      attempts: Number(blockedState.attempts) || 2,
+      lockedGuideSha256: blockedState.lockedGuideSha256 || null,
+      receiptPath,
+      errors: [
+        `G1 for piece '${piece}' is BLOCKED_NEEDS_RESEARCH. Update the guide and run step-gate.mjs unlock-research --asset-dir "${assetDir}" --piece ${piece} --gate G1 --guide-ref <updated_guide> --hypothesis "<text>".`
+      ]
+    }, 1, asJson);
   }
   if (!values.target) {
     outputAndExit({ ok: false, command: 'check', gate: 'G1', status: 'BLOCKED', errors: ['G1 requires --target <glb_or_img>.'] }, 1, asJson);
@@ -1271,8 +1440,23 @@ if (gate === 'G1') {
 
   const prevG1 = receipt.pieces[piece]?.G1;
   const prevG1Sha = prevG1?.targetSha256 || null;
+  const planAuditG1 = receipt.planAudits?.[`${piece}:G1`];
+  const subDocG1 = subAuto.path ? readJsonSafe(subAuto.path) : null;
+  const guideG1 = resolveGuideRefFile(workspace, assetDir, values['guide-ref'] || subDocG1?.guide_ref || '');
+  const curGuideRefG1 = guideG1.guideRef || prevG1?.unlockedGuideRef || prevG1?.guideRef || planAuditG1?.guideRef || '';
+  const curGuideShaG1 = guideG1.guideSha256 || prevG1?.unlockedGuideSha256 || prevG1?.guideSha256 || planAuditG1?.guideSha256 || null;
+  const guideStampG1 = {
+    ...(curGuideRefG1 ? { guideRef: curGuideRefG1 } : {}),
+    ...(curGuideShaG1 ? { guideSha256: curGuideShaG1 } : {})
+  };
   receipt.pieces[piece] = receipt.pieces[piece] || {};
   const attempts = (Number(prevG1?.attempts) || 0) + 1;
+  const prevFailsG1 = prevG1?.consecutiveFails !== undefined
+    ? Number(prevG1.consecutiveFails)
+    : (prevG1?.status === 'PASS' ? 0 : (Number(prevG1?.attempts) || 0));
+  const consecutiveFails = prevFailsG1 + 1;
+  const shouldBlockResearch = attempts === 2 && consecutiveFails === 2;
+  const failStatus = shouldBlockResearch ? 'BLOCKED_NEEDS_RESEARCH' : 'ITERATING';
   const andonRecommended = attempts >= 3;
   receipt.workflow = workflow;
   receipt.assetDir = assetDir;
@@ -1281,18 +1465,23 @@ if (gate === 'G1') {
 
   if (errors.length > 0) {
     invalidatePieceDownstream(receipt, piece, ts);
-    receipt.pieces[piece].G1 = { status: 'ITERATING', targetSha256, mode, attempts, andonRecommended, verdict: qcResult?.verdict || null, ts };
-    receipt.gates.G1 = { status: 'ITERATING', piece, attempts, andonRecommended, ts };
-    receipt.status = 'ITERATING';
+    const lockedGuideSha256 = shouldBlockResearch
+      ? (curGuideShaG1 || prevG1?.lockedGuideSha256 || null)
+      : (prevG1?.lockedGuideSha256 || null);
+    const researchMeta = shouldBlockResearch ? { researchRequired: true, lockedGuideSha256 } : {};
+    receipt.pieces[piece].G1 = { status: failStatus, targetSha256, mode, attempts, consecutiveFails, andonRecommended, verdict: qcResult?.verdict || null, ...guideStampG1, ...researchMeta, ts };
+    receipt.gates.G1 = { status: failStatus, piece, attempts, consecutiveFails, andonRecommended, ...guideStampG1, ...researchMeta, ts };
+    receipt.status = failStatus;
     writeReceipt(receiptPath, receipt);
     outputAndExit({
       ok: false,
       command: 'check',
       gate: 'G1',
-      status: 'ITERATING',
+      status: failStatus,
       piece,
       attempts,
       andonRecommended,
+      ...(shouldBlockResearch ? { researchRequired: true, lockedGuideSha256 } : {}),
       targetSha256,
       targetMetrics,
       qc: qcResult,
@@ -1311,9 +1500,9 @@ if (gate === 'G1') {
     verifiedTrackBPct: dualQa.qaVerdict?.verified_track_b_pct ?? null,
     qaConversationId: dualQa.qaConversationId
   };
-  receipt.pieces[piece].G1 = { status: 'PASS', targetSha256, mode, attempts, andonRecommended: false, ...qaStamp, ts };
-  receipt.gates.G1 = { status: 'PASS', piece, targetSha256, attempts, ...qaStamp, ts };
-  receipt.status = hasAnyPieceIterating(receipt) ? 'ITERATING' : 'PASS';
+  receipt.pieces[piece].G1 = { status: 'PASS', targetSha256, mode, attempts, consecutiveFails: 0, andonRecommended: false, ...guideStampG1, ...qaStamp, ts };
+  receipt.gates.G1 = { status: 'PASS', piece, targetSha256, attempts, consecutiveFails: 0, ...guideStampG1, ...qaStamp, ts };
+  receipt.status = resolveAggregateStatusAfterPass(receipt);
   writeReceipt(receiptPath, receipt);
   outputAndExit({
     ok: true,
@@ -1345,6 +1534,22 @@ if (gate === 'G2') {
       gate: 'G2',
       status: 'BLOCKED',
       errors: [`G2 requires pieces['${piece || '?'}'].G1.status === 'PASS' first.`]
+    }, 1, asJson);
+  }
+  if (receipt.pieces?.[piece]?.G2?.status === 'BLOCKED_NEEDS_RESEARCH') {
+    const blockedState = receipt.pieces[piece].G2;
+    outputAndExit({
+      ok: false,
+      command: 'check',
+      gate: 'G2',
+      status: 'BLOCKED_NEEDS_RESEARCH',
+      piece,
+      attempts: Number(blockedState.attempts) || 2,
+      lockedGuideSha256: blockedState.lockedGuideSha256 || null,
+      receiptPath,
+      errors: [
+        `G2 for piece '${piece}' is BLOCKED_NEEDS_RESEARCH. Update the guide and run step-gate.mjs unlock-research --asset-dir "${assetDir}" --piece ${piece} --gate G2 --guide-ref <updated_guide> --hypothesis "<text>".`
+      ]
     }, 1, asJson);
   }
   if (!values.target) {
@@ -1411,7 +1616,23 @@ if (gate === 'G2') {
     recordQaSessionProvenance(workspace, dualQa.qaConversationId, targetSha256, 'G2', assetDir, ts);
   }
 
-  const attempts = (Number(receipt.pieces[piece]?.G2?.attempts) || 0) + 1;
+  const prevG2 = receipt.pieces[piece]?.G2;
+  const planAuditG2 = receipt.planAudits?.[`${piece}:G2`];
+  const subDocG2 = subAuto.path ? readJsonSafe(subAuto.path) : null;
+  const guideG2 = resolveGuideRefFile(workspace, assetDir, values['guide-ref'] || subDocG2?.guide_ref || '');
+  const curGuideRefG2 = guideG2.guideRef || prevG2?.unlockedGuideRef || prevG2?.guideRef || planAuditG2?.guideRef || '';
+  const curGuideShaG2 = guideG2.guideSha256 || prevG2?.unlockedGuideSha256 || prevG2?.guideSha256 || planAuditG2?.guideSha256 || null;
+  const guideStampG2 = {
+    ...(curGuideRefG2 ? { guideRef: curGuideRefG2 } : {}),
+    ...(curGuideShaG2 ? { guideSha256: curGuideShaG2 } : {})
+  };
+  const attempts = (Number(prevG2?.attempts) || 0) + 1;
+  const prevFailsG2 = prevG2?.consecutiveFails !== undefined
+    ? Number(prevG2.consecutiveFails)
+    : (prevG2?.status === 'PASS' ? 0 : (Number(prevG2?.attempts) || 0));
+  const consecutiveFails = prevFailsG2 + 1;
+  const shouldBlockResearch = attempts === 2 && consecutiveFails === 2;
+  const failStatus = shouldBlockResearch ? 'BLOCKED_NEEDS_RESEARCH' : 'ITERATING';
   const andonRecommended = attempts >= 3;
   receipt.workflow = workflow;
   receipt.assetDir = assetDir;
@@ -1419,18 +1640,23 @@ if (gate === 'G2') {
   receipt.updatedAt = ts;
 
   if (errors.length > 0) {
-    receipt.pieces[piece].G2 = { status: 'ITERATING', targetSha256, attempts, andonRecommended, verdict: qcResult?.verdict || null, ts };
-    receipt.gates.G2 = { status: 'ITERATING', piece, attempts, andonRecommended, ts };
-    receipt.status = 'ITERATING';
+    const lockedGuideSha256 = shouldBlockResearch
+      ? (curGuideShaG2 || prevG2?.lockedGuideSha256 || null)
+      : (prevG2?.lockedGuideSha256 || null);
+    const researchMeta = shouldBlockResearch ? { researchRequired: true, lockedGuideSha256 } : {};
+    receipt.pieces[piece].G2 = { status: failStatus, targetSha256, attempts, consecutiveFails, andonRecommended, verdict: qcResult?.verdict || null, ...guideStampG2, ...researchMeta, ts };
+    receipt.gates.G2 = { status: failStatus, piece, attempts, consecutiveFails, andonRecommended, ...guideStampG2, ...researchMeta, ts };
+    receipt.status = failStatus;
     writeReceipt(receiptPath, receipt);
     outputAndExit({
       ok: false,
       command: 'check',
       gate: 'G2',
-      status: 'ITERATING',
+      status: failStatus,
       piece,
       attempts,
       andonRecommended,
+      ...(shouldBlockResearch ? { researchRequired: true, lockedGuideSha256 } : {}),
       targetSha256,
       surfaceMetrics,
       qc: qcResult,
@@ -1446,9 +1672,9 @@ if (gate === 'G2') {
     verifiedTrackBPct: dualQa.qaVerdict?.verified_track_b_pct ?? null,
     qaConversationId: dualQa.qaConversationId
   };
-  receipt.pieces[piece].G2 = { status: 'PASS', targetSha256, attempts, andonRecommended: false, ...qaStamp, ts };
-  receipt.gates.G2 = { status: 'PASS', piece, targetSha256, attempts, ...qaStamp, ts };
-  receipt.status = hasAnyPieceIterating(receipt) ? 'ITERATING' : 'PASS';
+  receipt.pieces[piece].G2 = { status: 'PASS', targetSha256, attempts, consecutiveFails: 0, andonRecommended: false, ...guideStampG2, ...qaStamp, ts };
+  receipt.gates.G2 = { status: 'PASS', piece, targetSha256, attempts, consecutiveFails: 0, ...guideStampG2, ...qaStamp, ts };
+  receipt.status = resolveAggregateStatusAfterPass(receipt);
   writeReceipt(receiptPath, receipt);
   outputAndExit({
     ok: true,
@@ -1488,6 +1714,21 @@ if (gate === 'G3') {
       gate: 'G3',
       status: 'BLOCKED',
       errors: [`G3 requires gates.G2.status === 'PASS' (current: ${receipt.gates?.G2?.status || 'MISSING'}).`]
+    }, 1, asJson);
+  }
+  if (receipt.gates?.G3?.status === 'BLOCKED_NEEDS_RESEARCH') {
+    const blockedState = receipt.gates.G3;
+    outputAndExit({
+      ok: false,
+      command: 'check',
+      gate: 'G3',
+      status: 'BLOCKED_NEEDS_RESEARCH',
+      attempts: Number(blockedState.attempts) || 2,
+      lockedGuideSha256: blockedState.lockedGuideSha256 || null,
+      receiptPath,
+      errors: [
+        `G3 is BLOCKED_NEEDS_RESEARCH. Update the guide and run step-gate.mjs unlock-research --asset-dir "${assetDir}" --gate G3 --guide-ref <updated_guide> --hypothesis "<text>".`
+      ]
     }, 1, asJson);
   }
   const errors = [];
@@ -1583,23 +1824,43 @@ if (gate === 'G3') {
     recordQaSessionProvenance(workspace, dualQa.qaConversationId, g3TargetSha256, 'G3', assetDir, ts);
   }
 
-  const attempts = (Number(receipt.gates?.G3?.attempts) || 0) + 1;
+  const prevG3 = receipt.gates?.G3;
+  const planAuditG3 = receipt.planAudits?.[`${activePiece}:G3`];
+  const guideG3 = resolveGuideRefFile(workspace, assetDir, values['guide-ref'] || subDoc?.guide_ref || '');
+  const curGuideRefG3 = guideG3.guideRef || prevG3?.unlockedGuideRef || prevG3?.guideRef || planAuditG3?.guideRef || '';
+  const curGuideShaG3 = guideG3.guideSha256 || prevG3?.unlockedGuideSha256 || prevG3?.guideSha256 || planAuditG3?.guideSha256 || null;
+  const guideStampG3 = {
+    ...(curGuideRefG3 ? { guideRef: curGuideRefG3 } : {}),
+    ...(curGuideShaG3 ? { guideSha256: curGuideShaG3 } : {})
+  };
+  const attempts = (Number(prevG3?.attempts) || 0) + 1;
+  const prevFailsG3 = prevG3?.consecutiveFails !== undefined
+    ? Number(prevG3.consecutiveFails)
+    : (prevG3?.status === 'PASS' ? 0 : (Number(prevG3?.attempts) || 0));
+  const consecutiveFails = prevFailsG3 + 1;
+  const shouldBlockResearch = attempts === 2 && consecutiveFails === 2;
+  const failStatus = shouldBlockResearch ? 'BLOCKED_NEEDS_RESEARCH' : 'ITERATING';
   const andonRecommended = attempts >= 3;
   receipt.workflow = workflow;
   receipt.assetDir = assetDir;
   receipt.updatedAt = ts;
 
   if (errors.length > 0) {
-    receipt.gates.G3 = { status: 'ITERATING', attempts, andonRecommended, verdict: qcResult?.verdict || null, ts };
-    receipt.status = 'ITERATING';
+    const lockedGuideSha256 = shouldBlockResearch
+      ? (curGuideShaG3 || prevG3?.lockedGuideSha256 || null)
+      : (prevG3?.lockedGuideSha256 || null);
+    const researchMeta = shouldBlockResearch ? { researchRequired: true, lockedGuideSha256 } : {};
+    receipt.gates.G3 = { status: failStatus, attempts, consecutiveFails, andonRecommended, verdict: qcResult?.verdict || null, ...guideStampG3, ...researchMeta, ts };
+    receipt.status = failStatus;
     writeReceipt(receiptPath, receipt);
     outputAndExit({
       ok: false,
       command: 'check',
       gate: 'G3',
-      status: 'ITERATING',
+      status: failStatus,
       attempts,
       andonRecommended,
+      ...(shouldBlockResearch ? { researchRequired: true, lockedGuideSha256 } : {}),
       assemblyResult,
       qc: qcResult,
       qaVerdict: dualQa.qaVerdict,
@@ -1615,8 +1876,8 @@ if (gate === 'G3') {
     qaConversationId: dualQa.qaConversationId,
     ...(g3TargetSha256 ? { targetSha256: g3TargetSha256 } : {})
   };
-  receipt.gates.G3 = { status: 'PASS', attempts, andonRecommended: false, ...qaStamp, ts };
-  receipt.status = hasAnyPieceIterating(receipt) ? 'ITERATING' : 'PASS';
+  receipt.gates.G3 = { status: 'PASS', attempts, consecutiveFails: 0, andonRecommended: false, ...guideStampG3, ...qaStamp, ts };
+  receipt.status = resolveAggregateStatusAfterPass(receipt);
   writeReceipt(receiptPath, receipt);
   outputAndExit({
     ok: true,

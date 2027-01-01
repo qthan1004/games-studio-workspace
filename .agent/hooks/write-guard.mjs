@@ -2,14 +2,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  detectActiveRoleFromPayload,
+  detectDispatchMetaFromPayload,
+  extractConversationIdFromPayload,
   getAssetAuthorProvenancePath,
   getQaFileProvenancePath,
+  recordPlanCouncilSession,
   resolveAssetDirFromPath,
   resolveWorkspace
 } from '../tools/lib/studio-gates.mjs';
 
 const QC_EVIDENCE_ARTIFACT_RE = /(^|\/)qc_evidence\/[^/]+\.(?:md|qa\.json)$/i;
+const PROTECTED_RUN_STATE_RE = /(^|\/)\.agent-runs\/(?:plan-council|step-gates|art-qa-provenance)(?:\/|$)/i;
 
 const ROLE_RULES = {
   qa: { allow: [], denyAll: true },
@@ -40,6 +43,9 @@ const ROLE_RULES = {
       /(^|\/)\.agent\/(PREFLIGHT|DIRECTOR_PROFILE)\.md$/i,
       /(^|\/)\.agent\/(skills|workflows)\//i,
       /(^|\/)(AGENTS|CLAUDE|GEMINI)\.md$/i,
+      /(^|\/)Projects\/.+\/\.agent\/(skills|workflows)\//i,
+      /(^|\/)Projects\/.+\/(AGENTS|CLAUDE|GEMINI)\.md$/i,
+      /(^|\/)\.agent-runs\/(?:handoffs\/|decisions\.tsv$)/i,
       /(^|\/)Artist-lab\/skills-lab\//i
     ]
   },
@@ -77,14 +83,37 @@ process.stdin.on('end', () => {
   clearTimeout(timer);
   try {
     const payload = raw.trim() ? JSON.parse(raw) : {};
+    const dispatchMeta = detectDispatchMetaFromPayload(payload, ROLE_RULES);
+    const activeRole = dispatchMeta.role;
+    const conversationId = extractConversationIdFromPayload(payload);
+    if (conversationId && (dispatchMeta.dispatchStage === 'PLAN' || dispatchMeta.dispatchStage === 'COUNCIL_REVIEW')) {
+      try {
+        recordPlanCouncilSession(resolveWorkspace(), { conversationId, ...dispatchMeta });
+      } catch { /* ignore plan-council session I/O errors */ }
+    }
+
     const args = payload?.toolCall?.args || payload?.tool_input || {};
     const targetRaw = args.Path || args.TargetFile || args.file_path || args.target_file || args.path || '';
     if (!targetRaw || typeof targetRaw !== 'string') return respond({ decision: 'allow' });
+
+    if (dispatchMeta.dispatchStage === 'PLAN' || dispatchMeta.dispatchStage === 'COUNCIL_REVIEW') {
+      return respond({
+        decision: 'deny',
+        reason: `Write Guard: DISPATCH_STAGE ${dispatchMeta.dispatchStage} is strictly read-only.`
+      });
+    }
 
     const baseDir = payload?.cwd || process.cwd();
     const absPath = path.resolve(baseDir, targetRaw);
     const normPath = absPath.replace(/\\/g, '/');
     const baseName = path.basename(normPath);
+
+    if (PROTECTED_RUN_STATE_RE.test(normPath)) {
+      return respond({
+        decision: 'deny',
+        reason: `Write Guard: direct edits to protected runtime state (${targetRaw}) are forbidden; use Studio CLI tools/hooks.`
+      });
+    }
 
     if (/^\.env(\..+)?$/i.test(baseName) && !/^\.env\.example$/i.test(baseName)) {
       return respond({
@@ -101,7 +130,6 @@ process.stdin.on('end', () => {
       });
     }
 
-    const activeRole = detectActiveRoleFromPayload(payload, ROLE_RULES);
     if (QC_EVIDENCE_ARTIFACT_RE.test(normPath) && activeRole !== 'art-qa') {
       return respond({
         decision: 'deny',
@@ -132,14 +160,6 @@ process.stdin.on('end', () => {
     }
 
     // Record author/judge provenance for Author != Judge verification in step-gate.mjs.
-    const conversationId = String(
-      payload?.conversationId ||
-      payload?.conversation_id ||
-      payload?.sessionId ||
-      payload?.session_id ||
-      process.env.STUDIO_CONVERSATION_ID ||
-      ''
-    ).trim();
     if (activeRole === 'art-qa' && QC_EVIDENCE_ARTIFACT_RE.test(normPath)) {
       try {
         const ws = resolveWorkspace();

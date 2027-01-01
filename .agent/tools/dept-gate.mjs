@@ -315,7 +315,7 @@ if (role === 'art-audio') {
     }
   }
   const wsForGates = resolveWorkspace();
-  const badGateStatuses = new Set(['ITERATING', 'BLOCKED_NEEDS_SPLITTING']);
+  const badGateStatuses = new Set(['ITERATING', 'BLOCKED_NEEDS_SPLITTING', 'BLOCKED_NEEDS_RESEARCH', 'RESEARCH_UNLOCKED']);
   for (const assetDir of touchedAssetDirs) {
     const receipt = readStepGateReceipt(wsForGates, assetDir);
     if (!receipt) continue;

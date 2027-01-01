@@ -1,7 +1,13 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { detectActiveRoleFromPayload, readStepGateReceipt, resolveWorkspace } from '../tools/lib/studio-gates.mjs';
+import {
+  detectDispatchMetaFromPayload,
+  extractConversationIdFromPayload,
+  readStepGateReceipt,
+  recordPlanCouncilSession,
+  resolveWorkspace
+} from '../tools/lib/studio-gates.mjs';
 
 const SAFE_WORKING_SUBDIRS = new Set(['parts', 'generators', 'sculpt', 'reference_fit', 'proof', 'qc_evidence']);
 const GATE_SEG_RE = /^(?:assembled|showcase)$/i;
@@ -15,11 +21,14 @@ const ART_CATEGORIES = new Set([
 const SRC_ASSETS_RE = /(?:^|\/)src\/assets\//i;
 const RUNTIME_BASE_RE = /^(.*?)\/(public\/assets|assets|Content)\/([^/]+)\/(.+)$/i;
 const SHELL_META_RE = /[\r\n;|&><`]|(?:\$\()/;
-const GATE_SCRIPT_RE = /(?:^|\/)\.agent\/tools\/(?:step-gate|dept-gate|check-modular-assembly|art-qa-measure)\.mjs$/i;
+const GATE_SCRIPT_RE = /(?:^|\/)\.agent\/tools\/(?:step-gate|dept-gate|check-modular-assembly|art-qa-measure|plan-council)\.mjs$/i;
+const PLAN_STAGE_TOOL_RE = /(?:^|\/)\.agent\/tools\/(?:step-gate|plan-council|local-scout)\.mjs$/i;
 const QC_EVIDENCE_ARTIFACT_RE = /(^|\/)qc_evidence\/[^/]+\.(?:md|qa\.json)$/i;
+const PROTECTED_RUN_STATE_RE = /(^|\/)\.agent-runs\/(?:plan-council|step-gates|art-qa-provenance)(?:\/|$)/i;
 const QC_EVIDENCE_DIR_RE = /(?:^|\/)qc_evidence(?:\/|$)/i;
 const QC_EVIDENCE_SHELL_RE = /(?:^|[\\/\s"'`(=])qc_evidence(?:[\\/\s"'`)]|$)/i;
-const ART_AUDIO_RESTRICTED_SHELL_RE = /(?:^|[\\/\s"'`(=])(?:step-gate\.mjs|art-qa-measure\.mjs\b.*--out-stem|\.agent-runs[\\/](?:art-qa-provenance|step-gates)|qc_evidence)(?:[\\/\s"'`)=,]|$)/i;
+const ART_AUDIO_RESTRICTED_SHELL_RE = /(?:^|[\\/\s"'`(=])(?:step-gate\.mjs|plan-council\.mjs|art-qa-measure\.mjs\b.*--out-stem|\.agent-runs[\\/](?:art-qa-provenance|step-gates|plan-council)|qc_evidence)(?:[\\/\s"'`)=,]|$)/i;
+const NON_PRODUCER_GATE_BYPASS_RE = /(?:^|[\\/\s"'`(=])(?:(?:step-gate\.mjs\b.*(?:unlock-research|reset-andon|prune-qc|\bcheck\b))|(?:plan-council\.mjs\b.*(?:approve|record-session))|(?:\.agent-runs[\\/](?:art-qa-provenance|step-gates|plan-council)))(?:[\\/\s"'`)=,]|$)/i;
 const KNOWN_ROLES = new Set([
   'producer', 'research', 'narrative', 'designer', 'balance',
   'level', 'art-audio', 'art-qa', 'architect', 'engineer', 'qa'
@@ -97,9 +106,39 @@ function getAllFlagValues(args, flagName) {
   return values;
 }
 
+function isSafePlanStageToolCommand(cmd) {
+  const trimmed = String(cmd || '').trim();
+  if (!trimmed || SHELL_META_RE.test(trimmed)) return false;
+  const tokens = tokenizeSimpleCommand(trimmed);
+  if (!tokens || tokens.length < 2) return false;
+  const exe = path.basename(tokens[0]).toLowerCase();
+  if (exe !== 'node' && exe !== 'node.exe') return false;
+  let idx = 1;
+  while (idx < tokens.length && tokens[idx].startsWith('-')) {
+    if (tokens[idx] === '--no-warnings') idx++;
+    else return false;
+  }
+  if (idx >= tokens.length) return false;
+  const normScript = tokens[idx].replace(/\\/g, '/');
+  if (!PLAN_STAGE_TOOL_RE.test(normScript)) return false;
+  const scriptName = path.basename(normScript).toLowerCase();
+  const sub = String(tokens[idx + 1] || '').toLowerCase();
+  if (scriptName === 'local-scout.mjs') return true;
+  if (scriptName === 'plan-council.mjs' || scriptName === 'step-gate.mjs') return sub === 'status';
+  return false;
+}
+
 function evaluateGateToolForRole(parsed, activeRole) {
   const { scriptName, args } = parsed;
   const sub = String(args[0] || '').toLowerCase();
+  const isNonProducerRole = Boolean(activeRole && activeRole !== 'producer');
+  if (scriptName === 'plan-council.mjs') {
+    if (isNonProducerRole) {
+      if (sub === 'status') return null;
+      return `Art Step Guard: ROLE: ${activeRole} cannot execute plan-council.mjs ${sub || '(unknown)'} (only status is allowed).`;
+    }
+    return null;
+  }
   if (scriptName === 'step-gate.mjs') {
     if (activeRole === 'art-audio') {
       if (sub === 'status') return null;
@@ -109,14 +148,14 @@ function evaluateGateToolForRole(parsed, activeRole) {
         const detail = gates.length === 0 ? '(missing)' : gates.map(g => g || '(missing)').join(', ');
         return `Art Step Guard: ROLE: art-audio cannot run step-gate.mjs check --gate ${detail} (Author != Judge; only a single --gate G0 is allowed).`;
       }
-      if (sub === 'prune-qc' || sub === 'reset-andon') {
+      if (sub === 'prune-qc' || sub === 'reset-andon' || sub === 'unlock-research') {
         return `Art Step Guard: ROLE: art-audio cannot execute step-gate.mjs ${sub}.`;
       }
       return `Art Step Guard: ROLE: art-audio cannot execute step-gate.mjs ${sub || '(unknown)'}.`;
     }
-    if (activeRole === 'art-qa') {
+    if (isNonProducerRole) {
       if (sub === 'status') return null;
-      return `Art Step Guard: ROLE: art-qa cannot execute step-gate.mjs ${sub || '(unknown)'}; Producer runs step-gate.mjs.`;
+      return `Art Step Guard: ROLE: ${activeRole} cannot execute step-gate.mjs ${sub || '(unknown)'}; Producer runs step-gate.mjs.`;
     }
     return null;
   }
@@ -313,13 +352,51 @@ process.stdin.on('end', () => {
     const args = payload?.toolCall?.args || payload?.tool_input || {};
     const cwd = payload?.cwd || process.cwd();
     const workspace = resolveWorkspace();
-    const activeRole = detectActiveRoleFromPayload(payload, KNOWN_ROLES);
+    const dispatchMeta = detectDispatchMetaFromPayload(payload, KNOWN_ROLES);
+    const activeRole = dispatchMeta.role;
+    const isPlanOrCouncil = dispatchMeta.dispatchStage === 'PLAN' || dispatchMeta.dispatchStage === 'COUNCIL_REVIEW';
+
+    if (isPlanOrCouncil) {
+      const convId = extractConversationIdFromPayload(payload);
+      if (convId) {
+        try {
+          recordPlanCouncilSession(workspace, { conversationId: convId, ...dispatchMeta });
+        } catch { /* ignore plan-council session I/O errors */ }
+      }
+    }
 
     const targets = [];
     const fileTarget = args.Path || args.TargetFile || args.file_path || args.target_file || args.path || '';
+    const cmdLine = args.CommandLine || args.command || '';
+
+    if (isPlanOrCouncil) {
+      if (typeof fileTarget === 'string' && fileTarget.trim()) {
+        return respond({
+          decision: 'deny',
+          reason: `Art Step Guard: DISPATCH_STAGE ${dispatchMeta.dispatchStage} is strictly read-only.`
+        });
+      }
+      if (typeof cmdLine === 'string' && cmdLine.trim()) {
+        const segs = splitCommandSegments(cmdLine);
+        if (segs.length === 0 || !segs.every(seg => isSafeReadOnlyCommand(seg) || isSafePlanStageToolCommand(seg))) {
+          return respond({
+            decision: 'deny',
+            reason: `Art Step Guard: DISPATCH_STAGE ${dispatchMeta.dispatchStage} only allows read-only commands, plan-council.mjs status, step-gate.mjs status, or local-scout.mjs.`
+          });
+        }
+      }
+      return respond({ decision: 'allow' });
+    }
+
     if (typeof fileTarget === 'string' && fileTarget.trim()) {
       const absFile = path.resolve(cwd, fileTarget.trim());
       const normFile = absFile.replace(/\\/g, '/');
+      if (PROTECTED_RUN_STATE_RE.test(normFile)) {
+        return respond({
+          decision: 'deny',
+          reason: `Art Step Guard: direct edits to protected runtime state (${fileTarget.trim()}) are forbidden; use Studio CLI tools/hooks.`
+        });
+      }
       if (activeRole === 'art-qa' && !QC_EVIDENCE_ARTIFACT_RE.test(normFile)) {
         return respond({
           decision: 'deny',
@@ -334,7 +411,6 @@ process.stdin.on('end', () => {
       }
       targets.push(fileTarget.trim());
     }
-    const cmdLine = args.CommandLine || args.command || '';
     if (typeof cmdLine === 'string' && cmdLine.trim()) {
       if (isSafeReadOnlyCommand(cmdLine)) {
         return respond({ decision: 'allow' });
@@ -363,6 +439,12 @@ process.stdin.on('end', () => {
           return respond({
             decision: 'deny',
             reason: 'Art Step Guard: ROLE: art-audio cannot invoke restricted gate, provenance, or qc_evidence shell commands.'
+          });
+        }
+        if (activeRole && activeRole !== 'producer' && NON_PRODUCER_GATE_BYPASS_RE.test(seg)) {
+          return respond({
+            decision: 'deny',
+            reason: `Art Step Guard: ROLE: ${activeRole} cannot invoke Producer-only gate or plan-council shell commands.`
           });
         }
         if (QC_EVIDENCE_SHELL_RE.test(seg)) {

@@ -115,12 +115,14 @@ function incrementStrike(gateDir, slug, gitStatusHash) {
   return state.strikes;
 }
 
+const BLOCKING_STEP_STATUSES = new Set(['ITERATING', 'BLOCKED_NEEDS_RESEARCH', 'RESEARCH_UNLOCKED']);
+
 function isReceiptIterating(receipt) {
   if (!receipt || typeof receipt !== 'object') return false;
-  if (receipt.status === 'ITERATING') return true;
-  if (Object.values(receipt.gates || {}).some(g => g?.status === 'ITERATING')) return true;
+  if (BLOCKING_STEP_STATUSES.has(receipt.status)) return true;
+  if (Object.values(receipt.gates || {}).some(g => BLOCKING_STEP_STATUSES.has(g?.status))) return true;
   return Object.values(receipt.pieces || {}).some(
-    p => p?.G1?.status === 'ITERATING' || p?.G2?.status === 'ITERATING'
+    p => BLOCKING_STEP_STATUSES.has(p?.G1?.status) || BLOCKING_STEP_STATUSES.has(p?.G2?.status)
   );
 }
 
@@ -242,7 +244,7 @@ process.stdin.on('end', () => {
       if (strikes < 3) {
         return respond({
           decision: 'continue',
-          reason: `Step Gate Guard: asset '${iterating.receipt.assetDir}' has an ITERATING step-gate receipt (strike ${strikes}/2). Resolve step-gate.mjs with a passing 5-12 line qc_evidence pair or end with '?' / 🚨 Andon to ask the Director.`
+          reason: `Step Gate Guard: asset '${iterating.receipt.assetDir}' has an unresolved ${iterating.receipt.status || 'ITERATING'} step-gate receipt (strike ${strikes}/2). Resolve step-gate.mjs or end with '?' / 🚨 Andon to ask the Director.`
         });
       }
     }

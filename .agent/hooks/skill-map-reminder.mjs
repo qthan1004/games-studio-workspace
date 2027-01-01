@@ -1,7 +1,12 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { detectActiveRoleFromPayload, resolveWorkspace } from '../tools/lib/studio-gates.mjs';
+import {
+  detectDispatchMetaFromPayload,
+  extractConversationIdFromPayload,
+  recordPlanCouncilSession,
+  resolveWorkspace
+} from '../tools/lib/studio-gates.mjs';
 
 function respond(obj) {
   process.stdout.write(JSON.stringify(obj));
@@ -143,11 +148,23 @@ process.stdin.on('end', () => {
   try {
     const payload = raw.trim() ? JSON.parse(raw) : {};
     const invNum = Number(payload.invocationNum ?? 0);
-    if (invNum !== 0 || Boolean(detectActiveRoleFromPayload(payload))) {
+    if (invNum !== 0) {
       return respond({});
     }
 
     const ws = resolveWorkspace();
+    const meta = detectDispatchMetaFromPayload(payload);
+    if (meta.role) {
+      if (meta.dispatchStage === 'PLAN' || meta.dispatchStage === 'COUNCIL_REVIEW') {
+        const conversationId = extractConversationIdFromPayload(payload);
+        if (conversationId) {
+          try {
+            recordPlanCouncilSession(ws, { conversationId, ...meta });
+          } catch { /* ignore plan-council session I/O errors */ }
+        }
+      }
+      return respond({});
+    }
     const general = parseReadmeSkills(path.join(ws, '.agent', 'skills', 'general', 'README.md'));
     const roles = parseReadmeSkills(path.join(ws, '.agent', 'skills', 'roles', 'README.md'));
     const workflows = listWorkflowNames(path.join(ws, '.agent', 'workflows'));

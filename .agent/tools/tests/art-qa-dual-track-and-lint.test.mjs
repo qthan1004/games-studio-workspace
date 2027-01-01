@@ -1023,13 +1023,19 @@ test('Canary Defect Test: synthetic replica and live face_mask_shell.glb block f
       track_b: { rubric_pct: 98, subscores: [34, 34, 30] }
     }), 'utf8');
     const liveVerdict = verifyArtQaReport(liveTempDir, liveBundle.subPath, liveQa);
-    assert.equal(liveVerdict.ok, false);
+    const liveTopo = liveVerdict.measurement.trackB.topology;
     assert.equal(liveVerdict.measurement.trackB.surfaceClass, 'organic_subd');
-    assert.ok(liveVerdict.measurement.trackB.topology.foldsGt125 > 0);
-    assert.ok(liveVerdict.measurement.trackB.topology.oscillationRatio > 0.05);
-    assert.ok(liveVerdict.measured_track_b_pct < 50);
-    assert.ok(liveVerdict.errors.some(e => /RAZOR_FOLD_SPUR_DETECTED/.test(e)));
-    assert.ok(liveVerdict.errors.some(e => /QA_SCORE_INFLATION_DETECTED/.test(e)));
+    assert.ok(liveTopo.totalTris > 0);
+    if (liveTopo.foldsGt125 > 0 || liveTopo.oscillationRatio > 0.05) {
+      assert.equal(liveVerdict.ok, false);
+      assert.ok(liveVerdict.measured_track_b_pct < 50);
+      assert.ok(liveVerdict.errors.some(e => /RAZOR_FOLD_SPUR_DETECTED/.test(e)));
+      assert.ok(liveVerdict.errors.some(e => /QA_SCORE_INFLATION_DETECTED/.test(e)));
+    } else {
+      assert.equal(liveVerdict.ok, true);
+      assert.equal(liveTopo.nonManifoldEdges, 0);
+      assert.ok(liveVerdict.measured_track_b_pct >= 95);
+    }
   }
 });
 

@@ -8,6 +8,7 @@ import test from 'node:test';
 import { crc32, deflateSync } from 'node:zlib';
 import {
   decodeImageDimensions,
+  getPlanCouncilReceiptPath,
   getStepGateReceiptPath,
   getStepGateSlug,
   readStepGateReceipt,
@@ -665,7 +666,14 @@ test('step-gate: enforces G0 -> G1 (2d/3d/open-sheet/retries) -> G2 -> G3 -> G4 
   assert.equal(res.status, 1);
   out = JSON.parse(res.stdout);
   assert.equal(out.attempts, 2);
+  assert.equal(out.status, 'BLOCKED_NEEDS_RESEARCH');
   assert.ok(out.errors.some(e => /non-manifold/i.test(e)));
+
+  // Unlock research before attempt 3 so Andon threshold at attempt 3 can be verified.
+  const guideFile = path.join(assetDir, 'guide.md');
+  fs.writeFileSync(guideFile, '# Guide v1\nUpdated after G1 research.\n', 'utf8');
+  res = runNode(stepGate, ['unlock-research', '--asset-dir', assetDir, '--piece', 'blade', '--gate', 'G1', '--guide-ref', guideFile, '--hypothesis', 'Seal open boundary loop before export', '--json'], { env });
+  assert.equal(res.status, 0, res.stdout);
 
   res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', assetDir, '--target', degenPath, '--proof', proofCsv, '--json'], { env });
   assert.equal(res.status, 1);
@@ -780,7 +788,13 @@ test('step-gate: enforces G0 -> G1 (2d/3d/open-sheet/retries) -> G2 -> G3 -> G4 
     fs.writeFileSync(fpath, makeSolidGlb(glbOpts));
     res = runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G2', '--asset-dir', assetDir, '--target', fpath, '--proof', proofCsv, '--json'], { env });
     assert.equal(res.status, 1, `Expected G2 failure for ${fname}`);
-    assert.ok(JSON.parse(res.stdout).errors.some(e => errRe.test(e)), `Expected ${errRe} for ${fname}: ${res.stdout}`);
+    const g2Out = JSON.parse(res.stdout);
+    assert.ok(g2Out.errors.some(e => errRe.test(e)), `Expected ${errRe} for ${fname}: ${res.stdout}`);
+    if (g2Out.status === 'BLOCKED_NEEDS_RESEARCH') {
+      fs.writeFileSync(guideFile, `# Guide G2 unlock ${fname}\n`, 'utf8');
+      const uRes = runNode(stepGate, ['unlock-research', '--asset-dir', assetDir, '--piece', 'blade', '--gate', 'G2', '--guide-ref', guideFile, '--hypothesis', 'Fix G2 UV/material export', '--json'], { env });
+      assert.equal(uRes.status, 0, uRes.stdout);
+    }
   }
 
   const g2Solid = prepareDualTrackBundle({ ws, assetDir, piece: 'blade', gate: 'G2', targetPath: solidPath, qcStem: 'blade_g1' });
@@ -832,7 +846,13 @@ test('step-gate: enforces G0 -> G1 (2d/3d/open-sheet/retries) -> G2 -> G3 -> G4 
     '--single-piece-delivery', '--piece', 'unverified_piece', '--reopen-report', reopenPath, '--json'
   ], { env });
   assert.equal(res.status, 1);
-  assert.ok(JSON.parse(res.stdout).errors.some(e => /unverified_piece/.test(e)));
+  const g3UnvOut = JSON.parse(res.stdout);
+  assert.ok(g3UnvOut.errors.some(e => /unverified_piece/.test(e)));
+  if (g3UnvOut.status === 'BLOCKED_NEEDS_RESEARCH') {
+    fs.writeFileSync(guideFile, '# Guide G3 unlock\n', 'utf8');
+    const uRes = runNode(stepGate, ['unlock-research', '--asset-dir', assetDir, '--gate', 'G3', '--guide-ref', guideFile, '--hypothesis', 'Fix G3 piece verification', '--json'], { env });
+    assert.equal(uRes.status, 0, uRes.stdout);
+  }
 
   // R1-08: G3 accepts standard mesh audit reopen schema and rejects non-manifold or zero-material audits.
   const auditReopenOk = path.join(assetDir, 'audit_reopen_ok.json');
@@ -1142,42 +1162,70 @@ test('hooks: subagent-dispatch-guard enforces Point 2..5 models, Art floor, skil
   assert.equal(invoke({ TypeName: 'self', Model: 'terra (medium)', Prompt: makePrompt({ role: 'engineer', point: 2 }) }).decision, 'allow');
   assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Helium (High)', Prompt: makePrompt({ role: 'engineer', point: 2 }) }).decision, 'deny');
 
-  // Point 3: denies flash/medium, allows pro/sonnet/Gemini Neon (High).
-  assert.equal(invoke({ TypeName: 'self', Model: 'flash', Prompt: makePrompt({ point: 3 }) }).decision, 'deny');
-  assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (Medium)', Prompt: makePrompt({ point: 3 }) }).decision, 'deny');
-  assert.equal(invoke({ TypeName: 'self', Model: 'sonnet', Prompt: makePrompt({ point: 3 }) }).decision, 'allow');
-  assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (High)', Prompt: makePrompt({ point: 3 }) }).decision, 'allow');
+  // Point 3+ writers without DISPATCH_STAGE are denied; PLAN stage with read-only scope is allowed.
+  assert.equal(invoke({ TypeName: 'self', Model: 'sonnet', Prompt: makePrompt({ point: 3 }) }).decision, 'deny');
+  const planExtra = 'DISPATCH_STAGE: PLAN\nALLOWED WRITE PATHS: none';
+
+  // Point 3: denies flash/medium, allows pro/sonnet/Gemini Neon (High) with DISPATCH_STAGE.
+  assert.equal(invoke({ TypeName: 'self', Model: 'flash', Prompt: makePrompt({ point: 3, extra: planExtra }) }).decision, 'deny');
+  assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (Medium)', Prompt: makePrompt({ point: 3, extra: planExtra }) }).decision, 'deny');
+  assert.equal(invoke({ TypeName: 'self', Model: 'sonnet', Prompt: makePrompt({ point: 3, extra: planExtra }) }).decision, 'allow');
+  assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (High)', Prompt: makePrompt({ point: 3, extra: planExtra }) }).decision, 'allow');
 
   // R1-06: expanded ART_DOMAIN_RE enforces Point 4+ floor for 2D/Visual-QA/shader/vfx/sprite/texture/qc_evidence/step-gate.
-  assert.equal(invoke({ TypeName: 'self', Model: 'sonnet', Prompt: makePrompt({ role: 'art-audio', point: 2, skills: '.agent/skills/roles/art-audio/SKILL.md' }) }).decision, 'deny');
-  assert.equal(invoke({ TypeName: 'self', Model: 'sonnet', Prompt: makePrompt({ role: 'engineer', point: 3, task: 'Fix stylized-hair mesh .glb export' }) }).decision, 'deny');
+  assert.equal(invoke({ TypeName: 'self', Model: 'sonnet', Prompt: makePrompt({ role: 'art-audio', point: 2, skills: '.agent/skills/roles/art-audio/SKILL.md', extra: planExtra }) }).decision, 'deny');
+  assert.equal(invoke({ TypeName: 'self', Model: 'sonnet', Prompt: makePrompt({ role: 'engineer', point: 3, task: 'Fix stylized-hair mesh .glb export', extra: planExtra }) }).decision, 'deny');
   for (const artTask of ['Audit 2D sprite alpha', 'Run visual-qa pass', 'Check qc_evidence note', 'Tune toon shader', 'Build hit VFX', 'Bake texture atlas']) {
     assert.equal(invoke({ TypeName: 'self', Model: 'sonnet', Prompt: makePrompt({ role: 'qa', point: 3, task: artTask }) }).decision, 'deny', `Expected Point 4 floor for: ${artTask}`);
   }
-  assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: makePrompt({ role: 'art-audio', point: 4, skills: '.agent/skills/roles/art-audio/SKILL.md' }) }).decision, 'allow');
-  assert.equal(invoke({ TypeName: 'self', Model: 'pro', Prompt: makePrompt({ role: 'engineer', point: 5 }) }).decision, 'allow');
+  assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: makePrompt({ role: 'art-audio', point: 4, skills: '.agent/skills/roles/art-audio/SKILL.md' }) }).decision, 'deny');
+  assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: makePrompt({ role: 'art-audio', point: 4, skills: '.agent/skills/roles/art-audio/SKILL.md', extra: planExtra }) }).decision, 'allow');
+  assert.equal(invoke({ TypeName: 'self', Model: 'pro', Prompt: makePrompt({ role: 'engineer', point: 5, extra: planExtra }) }).decision, 'allow');
   assert.equal(invoke({ TypeName: 'self', Model: 'opus', Prompt: makePrompt({ role: 'qa', point: 4, task: 'Run visual-qa pass' }) }).decision, 'allow');
 
-  // R1-06: strict STEP_GATE progression (G1 requires G0; G2 requires G0+G1; G3 requires G0+G1+G2).
+  // R1-06: strict STEP_GATE progression (G1 requires G0; G2 requires G0+G1; G3 requires G0+G1+G2) under EXECUTE with approved PLAN_RECEIPT.
   const assetDir = path.join(ws, 'assets_source', 'weapons', 'axe_01');
   fs.mkdirSync(assetDir, { recursive: true });
+  const guideRel = '.agent/skills/roles/art-audio/SKILL.md';
+  const guideSha = sha256File(path.join(ws, guideRel));
   const rPath = getStepGateReceiptPath(ws, assetDir);
-  assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: makePrompt({ role: 'art-audio', point: 4, skills: '.agent/skills/roles/art-audio/SKILL.md', extra: `ASSET_DIR: ${assetDir}\nSTEP_GATE: G1` }) }).decision, 'deny');
+  const writePlanReceipt = gate => {
+    const recId = `${getStepGateSlug(ws, assetDir)}-axe-${gate}`.toLowerCase();
+    const recPath = getPlanCouncilReceiptPath(ws, recId);
+    fs.mkdirSync(path.dirname(recPath), { recursive: true });
+    fs.writeFileSync(recPath, JSON.stringify({
+      status: 'APPROVED',
+      receiptId: recId,
+      assetDir,
+      piece: 'axe',
+      gate,
+      guideSha256: guideSha,
+      planSession: `plan-sess-${gate}`,
+      councilReviews: [
+        { conversationId: `council-a-${gate}`, seat: 'art-audio', verdict: 'APPROVE' },
+        { conversationId: `council-b-${gate}`, seat: 'art-qa', verdict: 'APPROVE' }
+      ]
+    }), 'utf8');
+    return recId;
+  };
+  const makeExecExtra = gate => `DISPATCH_STAGE: EXECUTE\nGUIDE_REF: ${guideRel}\nPLAN_RECEIPT: ${writePlanReceipt(gate)}\nASSET_DIR: ${assetDir}\nPIECE: axe\nSTEP_GATE: ${gate}`;
+
+  assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: makePrompt({ role: 'art-audio', point: 4, skills: '.agent/skills/roles/art-audio/SKILL.md', extra: makeExecExtra('G1') }) }).decision, 'deny');
 
   fs.mkdirSync(path.dirname(rPath), { recursive: true });
   fs.writeFileSync(rPath, JSON.stringify({ gates: { G0: { status: 'PASS' } } }), 'utf8');
-  assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: makePrompt({ role: 'art-audio', point: 4, skills: '.agent/skills/roles/art-audio/SKILL.md', extra: `ASSET_DIR: ${assetDir}\nSTEP_GATE: G1` }) }).decision, 'allow');
-  assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: makePrompt({ role: 'art-audio', point: 4, skills: '.agent/skills/roles/art-audio/SKILL.md', extra: `ASSET_DIR: ${assetDir}\nSTEP_GATE: G2` }) }).decision, 'deny');
-  assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: makePrompt({ role: 'art-audio', point: 4, skills: '.agent/skills/roles/art-audio/SKILL.md', extra: `ASSET_DIR: ${assetDir}\nSTEP_GATE: G3` }) }).decision, 'deny');
+  assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: makePrompt({ role: 'art-audio', point: 4, skills: '.agent/skills/roles/art-audio/SKILL.md', extra: makeExecExtra('G1') }) }).decision, 'allow');
+  assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: makePrompt({ role: 'art-audio', point: 4, skills: '.agent/skills/roles/art-audio/SKILL.md', extra: makeExecExtra('G2') }) }).decision, 'deny');
+  assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: makePrompt({ role: 'art-audio', point: 4, skills: '.agent/skills/roles/art-audio/SKILL.md', extra: makeExecExtra('G3') }) }).decision, 'deny');
 
   fs.writeFileSync(rPath, JSON.stringify({ gates: { G0: { status: 'PASS' }, G1: { status: 'PASS' } } }), 'utf8');
-  assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: makePrompt({ role: 'art-audio', point: 4, skills: '.agent/skills/roles/art-audio/SKILL.md', extra: `ASSET_DIR: ${assetDir}\nSTEP_GATE: G2` }) }).decision, 'allow');
+  assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: makePrompt({ role: 'art-audio', point: 4, skills: '.agent/skills/roles/art-audio/SKILL.md', extra: makeExecExtra('G2') }) }).decision, 'allow');
 
   fs.writeFileSync(rPath, JSON.stringify({ gates: { G0: { status: 'BLOCKED_NEEDS_SPLITTING' }, G1: { status: 'PASS' }, G2: { status: 'PASS' } } }), 'utf8');
-  assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: makePrompt({ role: 'art-audio', point: 4, skills: '.agent/skills/roles/art-audio/SKILL.md', extra: `ASSET_DIR: ${assetDir}\nSTEP_GATE: G3` }) }).decision, 'deny');
+  assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: makePrompt({ role: 'art-audio', point: 4, skills: '.agent/skills/roles/art-audio/SKILL.md', extra: makeExecExtra('G3') }) }).decision, 'deny');
 
   fs.writeFileSync(rPath, JSON.stringify({ gates: { G0: { status: 'PASS' }, G1: { status: 'PASS' }, G2: { status: 'PASS' } } }), 'utf8');
-  assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: makePrompt({ role: 'art-audio', point: 4, skills: '.agent/skills/roles/art-audio/SKILL.md', extra: `ASSET_DIR: ${assetDir}\nSTEP_GATE: G3` }) }).decision, 'allow');
+  assert.equal(invoke({ TypeName: 'self', Model: 'Gemini Neon (XHigh)', Prompt: makePrompt({ role: 'art-audio', point: 4, skills: '.agent/skills/roles/art-audio/SKILL.md', extra: makeExecExtra('G3') }) }).decision, 'allow');
 });
 
 test('hooks: art-step-guard, write-guard extensions, sync-guard ITERATING strikes, dept-gate art-audio, and hooks.json', t => {
