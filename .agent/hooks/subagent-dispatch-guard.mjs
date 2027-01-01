@@ -1,12 +1,22 @@
 #!/usr/bin/env node
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { readStepGateReceipt, resolveWorkspace } from '../tools/lib/studio-gates.mjs';
+import {
+  getPlanCouncilReceiptPath,
+  getStepGateSlug,
+  readStepGateReceipt,
+  resolveWorkspace
+} from '../tools/lib/studio-gates.mjs';
 
 const VALID_ROLES = new Set([
   'producer', 'research', 'narrative', 'designer', 'balance',
   'level', 'art-audio', 'art-qa', 'architect', 'engineer', 'qa'
 ]);
+const WRITER_ROLES = new Set([
+  'narrative', 'designer', 'balance', 'level', 'art-audio', 'architect', 'engineer'
+]);
+const VALID_DISPATCH_STAGES = new Set(['PLAN', 'COUNCIL_REVIEW', 'EXECUTE']);
 const UTILITY_SUBAGENTS = new Set(['browser', 'image-generator']);
 const ART_DOMAIN_RE = /\b(artist-lab|blender|modular-asset|character-gen|stylized-hair|anime-character-3d|art-material-intake|lookdev|mesh|3d|2d|hair|visual[- ]qa|qc_evidence|step-gate|sprite|shader|vfx|texture)\b|\.glb\b/i;
 const VISUAL_CRITIQUE_RE = /\b(visual[- ]qa|visual\s+(?:review|critique|audit|verdict|judge)|blind\s*a\/b|qc_evidence|art\s+(?:critique|review)|lookdev\s+(?:review|critique|judge)|likeness\s+(?:review|critique|check)|critique\s+(?:(?:the|these|our|final)\s+)?(?:render|renders|image|images|visual|visuals|mesh|art|silhouette|character)|review\s+(?:(?:the|these|our|final)\s+)?(?:render|renders|screenshot|screenshots|image|images|visuals|lookdev))\b/i;
@@ -41,6 +51,83 @@ function resolveAssetDir(rawDir, workspace, cwd) {
   const fromWs = path.resolve(workspace, clean);
   if (fs.existsSync(fromWs)) return fromWs;
   return fromCwd;
+}
+
+function resolvePlanReceiptPath(planReceiptRaw, { workspace, cwd, workspacePaths, assetDir, piece, gate, stepReceipt }) {
+  const clean = String(planReceiptRaw || '').trim().replace(/^["'`]|["'`]$/g, '');
+  if (clean) {
+    if (/[\\/]|(?:\.json)$/i.test(clean)) {
+      const direct = resolveSkillPath(clean, workspace, cwd, workspacePaths);
+      if (direct) return direct;
+    }
+    const byId = getPlanCouncilReceiptPath(workspace, clean);
+    if (fs.existsSync(byId)) return byId;
+    return byId;
+  }
+  if (assetDir && gate) {
+    const effectivePiece = piece || stepReceipt?.activePiece || '';
+    if (effectivePiece) {
+      return getPlanCouncilReceiptPath(workspace, `${getStepGateSlug(workspace, assetDir)}-${effectivePiece}-${gate}`);
+    }
+  }
+  return '';
+}
+
+function validateApprovedPlanReceipt(receiptPath, { isArtDomain, gate, piece, assetDir, resolvedGuide }) {
+  if (!receiptPath || !fs.existsSync(receiptPath) || !fs.statSync(receiptPath).isFile()) {
+    return `PLAN_RECEIPT not found (${receiptPath || 'missing'}); run plan-council.mjs approve before DISPATCH_STAGE EXECUTE.`;
+  }
+  let receipt;
+  try {
+    receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+  } catch (err) {
+    return `PLAN_RECEIPT invalid JSON (${path.basename(receiptPath)}): ${err.message}`;
+  }
+  if (receipt?.status !== 'APPROVED') {
+    return `PLAN_RECEIPT status must be 'APPROVED' (got '${receipt?.status || 'missing'}').`;
+  }
+  const minSeats = isArtDomain ? 2 : 1;
+  const reviews = receipt.councilReviews;
+  if (!Array.isArray(reviews) || reviews.length < minSeats) {
+    return `PLAN_RECEIPT requires >= ${minSeats} council review(s) (got ${Array.isArray(reviews) ? reviews.length : 0}).`;
+  }
+  const planSession = String(receipt.planSession || '').trim();
+  if (!planSession) {
+    return 'PLAN_RECEIPT missing verified non-empty planSession.';
+  }
+  const seenConvs = new Set();
+  for (let i = 0; i < reviews.length; i++) {
+    const r = reviews[i];
+    const convId = String(r?.conversationId || '').trim();
+    const verdict = String(r?.verdict || '').trim().toUpperCase();
+    if (!convId) return `PLAN_RECEIPT councilReviews[${i}] missing conversationId.`;
+    if (verdict !== 'APPROVE') {
+      return `PLAN_RECEIPT councilReviews[${i}] verdict is '${verdict || 'missing'}' (all seats must APPROVE).`;
+    }
+    if (convId === planSession) {
+      return `PLAN_RECEIPT councilReviews[${i}] conversationId collides with planSession '${planSession}'.`;
+    }
+    if (seenConvs.has(convId)) {
+      return `PLAN_RECEIPT duplicates council conversationId '${convId}'.`;
+    }
+    seenConvs.add(convId);
+  }
+  if (assetDir && receipt.assetDir && path.resolve(receipt.assetDir).toLowerCase() !== path.resolve(assetDir).toLowerCase()) {
+    return `PLAN_RECEIPT assetDir '${receipt.assetDir}' !== dispatched ASSET_DIR '${assetDir}'.`;
+  }
+  if (gate && String(receipt.gate || '').trim().toUpperCase() !== gate) {
+    return `PLAN_RECEIPT gate '${receipt.gate || 'missing'}' !== dispatched STEP_GATE '${gate}'.`;
+  }
+  if (piece && String(receipt.piece || '').trim() !== piece) {
+    return `PLAN_RECEIPT piece '${receipt.piece || 'missing'}' !== dispatched PIECE '${piece}'.`;
+  }
+  if (resolvedGuide && receipt.guideSha256) {
+    const actualGuideSha = crypto.createHash('sha256').update(fs.readFileSync(resolvedGuide)).digest('hex');
+    if (actualGuideSha !== String(receipt.guideSha256).trim().toLowerCase()) {
+      return `PLAN_RECEIPT guideSha256 '${receipt.guideSha256}' is stale against current GUIDE_REF SHA-256 '${actualGuideSha}'; re-run plan-council.mjs approve.`;
+    }
+  }
+  return null;
 }
 
 function checkModelFloor(modelRaw, requiredPoint, role, isArtDomain, isReadOnlyResearch) {
@@ -170,6 +257,95 @@ process.stdin.on('end', () => {
       return deny(`Subagent Dispatch Guard: ${modelErr}`);
     }
 
+    const dispatchStageMatch = prompt.match(/^\s*DISPATCH_STAGE\s*:\s*([a-zA-Z0-9_-]+)/im);
+    const dispatchStage = dispatchStageMatch ? dispatchStageMatch[1].trim().toUpperCase() : '';
+    const councilSeatMatch = prompt.match(/^\s*COUNCIL_SEAT\s*:\s*([^\r\n]+)/im);
+    const councilSeat = councilSeatMatch ? councilSeatMatch[1].trim() : '';
+    const planReceiptMatch = prompt.match(/^\s*PLAN_RECEIPT\s*:\s*([^\r\n]+)/im);
+    const planReceiptRaw = planReceiptMatch ? planReceiptMatch[1].trim() : '';
+    const guideRefMatch = prompt.match(/^\s*GUIDE_REF\s*:\s*([^\r\n]+)/im);
+    const guideRefRaw = guideRefMatch ? guideRefMatch[1].trim() : '';
+    const pieceMatch = prompt.match(/^\s*PIECE\s*:\s*([a-zA-Z0-9_.-]+)/im);
+    const piece = pieceMatch ? pieceMatch[1].trim() : '';
+    const isReadOnlyWriteScope = /^\s*ALLOWED\s+WRITE\s+PATHS\s*:\s*none(?:\s*\([^)\r\n]*\))?\s*$/im.test(prompt);
+
+    const assetDirMatch = prompt.match(/^\s*ASSET_DIR\s*:\s*([^\r\n]+)/im);
+    const stepGateMatch = prompt.match(/^\s*STEP_GATE\s*:\s*(G[1-3])\b/im);
+    const resolvedAssetDir = assetDirMatch ? resolveAssetDir(assetDirMatch[1], workspace, cwd) : '';
+    const stepGate = stepGateMatch ? stepGateMatch[1].toUpperCase() : '';
+    const stepReceipt = resolvedAssetDir ? readStepGateReceipt(workspace, resolvedAssetDir) : null;
+
+    if (dispatchStage && !VALID_DISPATCH_STAGES.has(dispatchStage)) {
+      return deny(`Subagent Dispatch Guard: invalid DISPATCH_STAGE '${dispatchStage}' (expected PLAN, COUNCIL_REVIEW, or EXECUTE).`);
+    }
+
+    if (dispatchStage === 'COUNCIL_REVIEW') {
+      if (!councilSeat) {
+        return deny('Subagent Dispatch Guard: DISPATCH_STAGE COUNCIL_REVIEW requires non-empty COUNCIL_SEAT:.');
+      }
+      if (!isReadOnlyWriteScope) {
+        return deny('Subagent Dispatch Guard: DISPATCH_STAGE COUNCIL_REVIEW requires ALLOWED WRITE PATHS: none.');
+      }
+      return respond({ decision: 'allow' });
+    }
+
+    if (dispatchStage === 'PLAN') {
+      if (!isReadOnlyWriteScope) {
+        return deny('Subagent Dispatch Guard: DISPATCH_STAGE PLAN requires ALLOWED WRITE PATHS: none.');
+      }
+      if (resolvedAssetDir && stepGate === 'G1') {
+        const g0Status = stepReceipt?.gates?.G0?.status || '';
+        if (g0Status === 'BLOCKED_NEEDS_SPLITTING' || stepReceipt?.status === 'BLOCKED_NEEDS_SPLITTING') {
+          return deny(`Subagent Dispatch Guard: cannot dispatch PLAN for STEP_GATE G1 while G0 is BLOCKED_NEEDS_SPLITTING.`);
+        }
+      }
+      return respond({ decision: 'allow' });
+    }
+
+    if (WRITER_ROLES.has(role) && requiredPoint >= 3) {
+      if (!dispatchStage) {
+        return deny(`Subagent Dispatch Guard: Point ${requiredPoint} writer role '${role}' requires DISPATCH_STAGE: PLAN | COUNCIL_REVIEW | EXECUTE.`);
+      }
+      if (dispatchStage === 'EXECUTE') {
+        if (resolvedAssetDir && stepGate) {
+          const effectivePiece = piece || stepReceipt?.activePiece || '';
+          const isBlockedResearch =
+            stepReceipt?.status === 'BLOCKED_NEEDS_RESEARCH' ||
+            stepReceipt?.gates?.[stepGate]?.status === 'BLOCKED_NEEDS_RESEARCH' ||
+            (effectivePiece && stepReceipt?.pieces?.[effectivePiece]?.[stepGate]?.status === 'BLOCKED_NEEDS_RESEARCH');
+          if (isBlockedResearch) {
+            return deny(
+              `Subagent Dispatch Guard: '${assetDirMatch[1].trim()}' (${stepGate}${effectivePiece ? `/${effectivePiece}` : ''}) is BLOCKED_NEEDS_RESEARCH. Run task-workflow-research, update the guide, execute step-gate.mjs unlock-research, and re-run plan-council.mjs approve before EXECUTE.`
+            );
+          }
+        }
+        const guideFilePart = guideRefRaw.replace(/#.*$/, '').replace(/@[^/\\]*$/, '').trim();
+        const resolvedGuide = guideFilePart ? resolveSkillPath(guideFilePart, workspace, cwd, payload?.workspacePaths) : null;
+        if (!resolvedGuide || !fs.statSync(resolvedGuide).isFile()) {
+          return deny(`Subagent Dispatch Guard: DISPATCH_STAGE EXECUTE requires an existing GUIDE_REF: file (got '${guideRefRaw || 'missing'}').`);
+        }
+        const receiptPath = resolvePlanReceiptPath(planReceiptRaw, {
+          workspace,
+          cwd,
+          workspacePaths: payload?.workspacePaths,
+          assetDir: resolvedAssetDir,
+          piece,
+          gate: stepGate,
+          stepReceipt
+        });
+        const receiptErr = validateApprovedPlanReceipt(receiptPath, {
+          isArtDomain,
+          gate: stepGate,
+          piece,
+          assetDir: resolvedAssetDir,
+          resolvedGuide
+        });
+        if (receiptErr) {
+          return deny(`Subagent Dispatch Guard: ${receiptErr}`);
+        }
+      }
+    }
+
     if (role === 'art-qa') {
       const hasAssetDir = /^\s*ASSET_DIR\s*:\s*\S+/im.test(prompt);
       const hasSha = /^\s*(?:TARGET_SHA256|SUBMISSION_SHA256)\s*:\s*[0-9a-f]{8,64}\b/im.test(prompt);
@@ -178,22 +354,27 @@ process.stdin.on('end', () => {
       }
     }
 
-    const assetDirMatch = prompt.match(/^\s*ASSET_DIR\s*:\s*([^\r\n]+)/im);
-    const stepGateMatch = prompt.match(/^\s*STEP_GATE\s*:\s*(G[1-3])\b/im);
-    if (assetDirMatch && stepGateMatch) {
-      const assetDir = resolveAssetDir(assetDirMatch[1], workspace, cwd);
-      const gate = stepGateMatch[1].toUpperCase();
-      const receipt = readStepGateReceipt(workspace, assetDir);
-      const g0 = receipt?.gates?.G0?.status || 'MISSING';
-      const g1 = receipt?.gates?.G1?.status || 'MISSING';
-      const g2 = receipt?.gates?.G2?.status || 'MISSING';
-      if (gate === 'G1' && g0 !== 'PASS') {
+    if (resolvedAssetDir && stepGate) {
+      const effectivePiece = piece || stepReceipt?.activePiece || '';
+      const isBlockedResearch =
+        stepReceipt?.status === 'BLOCKED_NEEDS_RESEARCH' ||
+        stepReceipt?.gates?.[stepGate]?.status === 'BLOCKED_NEEDS_RESEARCH' ||
+        (effectivePiece && stepReceipt?.pieces?.[effectivePiece]?.[stepGate]?.status === 'BLOCKED_NEEDS_RESEARCH');
+      if (isBlockedResearch) {
+        return deny(
+          `Subagent Dispatch Guard: '${assetDirMatch[1].trim()}' (${stepGate}${effectivePiece ? `/${effectivePiece}` : ''}) is BLOCKED_NEEDS_RESEARCH. Run task-workflow-research, update the guide, execute step-gate.mjs unlock-research, and re-run plan-council.mjs approve.`
+        );
+      }
+      const g0 = stepReceipt?.gates?.G0?.status || 'MISSING';
+      const g1 = stepReceipt?.gates?.G1?.status || 'MISSING';
+      const g2 = stepReceipt?.gates?.G2?.status || 'MISSING';
+      if (stepGate === 'G1' && g0 !== 'PASS') {
         return deny(`Subagent Dispatch Guard: cannot dispatch STEP_GATE G1 for '${assetDirMatch[1].trim()}' until G0 PASS (G0=${g0}).`);
       }
-      if (gate === 'G2' && (g0 !== 'PASS' || g1 !== 'PASS')) {
+      if (stepGate === 'G2' && (g0 !== 'PASS' || g1 !== 'PASS')) {
         return deny(`Subagent Dispatch Guard: cannot dispatch STEP_GATE G2 for '${assetDirMatch[1].trim()}' until G0 and G1 PASS (G0=${g0}, G1=${g1}).`);
       }
-      if (gate === 'G3' && (g0 !== 'PASS' || g1 !== 'PASS' || g2 !== 'PASS')) {
+      if (stepGate === 'G3' && (g0 !== 'PASS' || g1 !== 'PASS' || g2 !== 'PASS')) {
         return deny(`Subagent Dispatch Guard: cannot dispatch STEP_GATE G3 for '${assetDirMatch[1].trim()}' until G0, G1, and G2 PASS (G0=${g0}, G1=${g1}, G2=${g2}).`);
       }
     }

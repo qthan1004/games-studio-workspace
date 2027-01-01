@@ -1331,21 +1331,100 @@ export function measureArtTarget(assetDir, submissionPath, opts = {}) {
         vetoesA.push(`HARD_VETO: ASPECT_RATIO_WARP_DETECTED (${viewName} delta=${aspectDelta.toFixed(4)})`);
         scoreA -= 30;
       }
+
+      let sourceCropAspectDelta = null;
+      if (entry.source_ref_png && Array.isArray(entry.source_crop_box) && entry.source_crop_box.length === 4) {
+        const [x0, y0, x1, y1] = entry.source_crop_box.map(Number);
+        if ([x0, y0, x1, y1].every(Number.isFinite) && x1 > x0 && y1 > y0) {
+          const srcRefPath = resolveMaybeRelative(resolvedDir, entry.source_ref_png);
+          let srcOk = false;
+          if (srcRefPath && fs.existsSync(srcRefPath) && fs.statSync(srcRefPath).isFile()) {
+            try {
+              const srcBytes = fs.readFileSync(srcRefPath);
+              if (/\.png$/i.test(srcRefPath)) decodePngRgba(srcBytes);
+              else decodeImageDimensions(srcBytes, srcRefPath);
+              srcOk = true;
+            } catch (err) {
+              vetoesA.push(`HARD_VETO: SOURCE_REF_DECODE_FAILED (${viewName}: ${err.message})`);
+              scoreA -= 35;
+            }
+          } else {
+            vetoesA.push(`HARD_VETO: SOURCE_REF_MISSING (${viewName}: ${entry.source_ref_png})`);
+            scoreA -= 35;
+          }
+          if (srcOk) {
+            const cropRatio = (x1 - x0) / (y1 - y0);
+            sourceCropAspectDelta = Math.abs(cropRatio - ratioRef) / Math.max(cropRatio, ratioRef);
+            if (sourceCropAspectDelta > 0.02) {
+              vetoesA.push(`HARD_VETO: SOURCE_CROP_ASPECT_DRIFT (${viewName} delta=${sourceCropAspectDelta.toFixed(4)})`);
+              scoreA -= 35;
+            }
+          }
+        }
+      }
+
       const W = refPng.width;
       const H = refPng.height;
       const refMask = extractBinaryMask(refPng);
       const renMask = resampleMaskNN(extractBinaryMask(renPng), renPng.width, renPng.height, W, H);
+      let evalRefMask = refMask;
+      let evalRenMask = renMask;
+      let occludedInAssembly = false;
+      let unoccludedExtentRatio = null;
+
+      if ((submission.occluded_in_assembly === true || entry.occluded_in_assembly === true) && entry.occluder_mask_png) {
+        occludedInAssembly = true;
+        const occPath = resolveMaybeRelative(resolvedDir, entry.occluder_mask_png);
+        if (!occPath || !fs.existsSync(occPath) || !fs.statSync(occPath).isFile()) {
+          vetoesA.push(`HARD_VETO: OCCLUDER_MASK_INVALID (${viewName}: missing ${entry.occluder_mask_png})`);
+          scoreA -= 40;
+        } else {
+          try {
+            const occPng = decodePngRgba(fs.readFileSync(occPath));
+            const occMask = resampleMaskNN(extractBinaryMask(occPng), occPng.width, occPng.height, W, H);
+            const visRenMask = new Uint8Array(W * H);
+            let unoccludedPixels = 0;
+            let visiblePixels = 0;
+            for (let i = 0; i < W * H; i++) {
+              if (renMask[i]) {
+                unoccludedPixels++;
+                if (!occMask[i]) {
+                  visRenMask[i] = 1;
+                  visiblePixels++;
+                }
+              }
+            }
+            unoccludedExtentRatio = visiblePixels > 0 ? (unoccludedPixels / visiblePixels) : 0;
+            const minExtentRatio = Number(entry.min_unoccluded_extent_ratio) || 1.15;
+            if (unoccludedExtentRatio < minExtentRatio) {
+              vetoesA.push(`HARD_VETO: COOKIE_CUTOUT_PART_DETECTED (${viewName} ratio=${unoccludedExtentRatio.toFixed(3)})`);
+              scoreA -= 40;
+            }
+            evalRenMask = visRenMask;
+            if (entry.mask_both === true) {
+              const visRefMask = new Uint8Array(W * H);
+              for (let i = 0; i < W * H; i++) {
+                if (refMask[i] && !occMask[i]) visRefMask[i] = 1;
+              }
+              evalRefMask = visRefMask;
+            }
+          } catch (err) {
+            vetoesA.push(`HARD_VETO: OCCLUDER_MASK_INVALID (${viewName}: ${err.message})`);
+            scoreA -= 40;
+          }
+        }
+      }
 
       let inter = 0;
       let union = 0;
       for (let i = 0; i < W * H; i++) {
-        if (refMask[i] && renMask[i]) inter++;
-        if (refMask[i] || renMask[i]) union++;
+        if (evalRefMask[i] && evalRenMask[i]) inter++;
+        if (evalRefMask[i] || evalRenMask[i]) union++;
       }
       const iou = union > 0 ? inter / union : 0;
 
-      const refEdge = extractBoundaryMask(refMask, W, H);
-      const renEdge = extractBoundaryMask(renMask, W, H);
+      const refEdge = extractBoundaryMask(evalRefMask, W, H);
+      const renEdge = extractBoundaryMask(evalRenMask, W, H);
       const refDist = manhattanDistanceField(refEdge, W, H);
       const renDist = manhattanDistanceField(renEdge, W, H);
       const tolPx = Math.max(1, Math.round(Math.min(W, H) * 0.008));
@@ -1380,11 +1459,11 @@ export function measureArtTarget(assetDir, submissionPath, opts = {}) {
         const diffRgba = new Uint8Array(W * H * 4);
         for (let i = 0; i < W * H; i++) {
           const p = i * 4;
-          if (refMask[i] && renMask[i]) {
+          if (evalRefMask[i] && evalRenMask[i]) {
             diffRgba[p] = 180; diffRgba[p + 1] = 180; diffRgba[p + 2] = 180; diffRgba[p + 3] = 255;
-          } else if (refMask[i] && !renMask[i]) {
+          } else if (evalRefMask[i] && !evalRenMask[i]) {
             diffRgba[p] = 255; diffRgba[p + 1] = 40; diffRgba[p + 2] = 40; diffRgba[p + 3] = 255;
-          } else if (!refMask[i] && renMask[i]) {
+          } else if (!evalRefMask[i] && evalRenMask[i]) {
             diffRgba[p] = 0; diffRgba[p + 1] = 220; diffRgba[p + 2] = 255; diffRgba[p + 3] = 255;
           } else {
             diffRgba[p] = 20; diffRgba[p + 1] = 20; diffRgba[p + 2] = 20; diffRgba[p + 3] = 255;
@@ -1398,6 +1477,8 @@ export function measureArtTarget(assetDir, submissionPath, opts = {}) {
         view: viewName,
         status: 'ASSESSED',
         aspectDelta: Number(aspectDelta.toFixed(5)),
+        ...(sourceCropAspectDelta !== null ? { sourceCropAspectDelta: Number(sourceCropAspectDelta.toFixed(5)) } : {}),
+        ...(occludedInAssembly ? { occludedInAssembly: true, unoccludedExtentRatio: unoccludedExtentRatio !== null ? Number(unoccludedExtentRatio.toFixed(4)) : null } : {}),
         iou: Number(iou.toFixed(4)),
         boundaryPrecision: Number(precision.toFixed(4)),
         boundaryRecall: Number(recall.toFixed(4)),
