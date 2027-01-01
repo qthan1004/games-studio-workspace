@@ -1,8 +1,8 @@
 # Studio Skills — Master Roadmap
 
-**Version:** `2.1.0` | **Released:** `2026-12-25`
+**Version:** `2.2.0` | **Released:** `2027-01-01`
 
-Fast-scan navigation map for all studio skills across Claude Code, Gemini/Antigravity, and GPT/Codex. Load only the skills needed for the active task.
+Fast-scan navigation map for all studio skills and tactical workflows across Claude Code, Gemini/Antigravity, and GPT/Codex. Read only the `1–4` skills/workflows matched to the active task and open your reply with `Matched Skills & Workflows: [...]`.
 
 ## 3-Cluster Composition Formula
 
@@ -22,7 +22,7 @@ Active Task Skills = [General Rules Touched] + [Active Studio Role(s)] + [Projec
 flowchart LR
     P0["0. Reference-by-Default & Taste (producer, taste, clarify)"] --> P1["1. Research & Concept (research, narrative, designer)"]
     P1 --> P2["2. Math, World & Art Lock (balance, level, art-audio, architect, sync)"]
-    P2 --> P3["3. Build & 2-Ring Gates (dept-gate.mjs <= 3x -> producer-reducer.mjs)"]
+    P2 --> P3["3. Build & Gates (step-gate.mjs G0-G4 -> dept-gate.mjs <= 3x -> producer-reducer.mjs)"]
     P3 --> P4["4. Critique, Playtest & Ship (qa, polish-scorecard, git, mr, adversarial-review)"]
 ```
 
@@ -35,13 +35,13 @@ flowchart LR
 - **Resolving open gameplay/scope/architecture decisions** -> [`general/clarify`](general/clarify/SKILL.md)
 - **Single-branch Git, staging safety, Conventional Commits & SemVer** -> [`general/git`](general/git/SKILL.md)
 - **Layer 0 visual design tokens (`data/design-tokens.json`, `CIELAB/WCAG`, `RGBA` mask)** -> [`general/design-system`](general/design-system/SKILL.md)
-- **Bottom-Up modular assets (`Tokens -> Icon -> Parts -> Modules -> Asset`)** -> [`general/modular-asset-gen`](general/modular-asset-gen/SKILL.md) ([`workflows/modular-asset-assembly.md`](../workflows/modular-asset-assembly.md))
-- **Multi-angle character sheets (`1 -> 10..20` angles) & web rig retargeting** -> [`general/character-gen`](general/character-gen/SKILL.md)
+- **Bottom-Up modular assets (`G0–G4` + `step-gate.mjs`)** -> [`general/modular-asset-gen`](general/modular-asset-gen/SKILL.md) ([W1: `art-material-intake-and-split.md`](../workflows/art-material-intake-and-split.md), [W2: `modular-asset-assembly.md`](../workflows/modular-asset-assembly.md))
+- **Multi-angle characters, Reference-Fit, quadrupeds & stylized hair/NPR (`G0–G4`)** -> [`general/character-gen`](general/character-gen/SKILL.md) ([W1: `art-material-intake-and-split.md`](../workflows/art-material-intake-and-split.md), [W3: `multi-view-character.md`](../workflows/multi-view-character.md), [W4: `stylized-hair-and-npr-shading.md`](../workflows/stylized-hair-and-npr-shading.md))
 - **Merge Request / Pull Request template (`Name`, `Agent`, `Description`)** -> [`general/mr`](general/mr/SKILL.md)
 - **Fresh-session independent MR review, auto-merge & `3–4x` circuit-breaker** -> [`general/adversarial-review`](general/adversarial-review/SKILL.md)
 - **1-line code comments, `lexical_guard:`, `data/` tables & skill purity** -> [`general/hygiene`](general/hygiene/SKILL.md)
 - **MCP tools & deterministic JSON CLI bridges** -> [`general/cli-bridge`](general/cli-bridge/SKILL.md)
 - **Local-Scout-First surgical retrieval (`Tier 0`)** -> [`general/context-scout`](general/context-scout/SKILL.md)
 - **Manual-only `.agent-runs/` evidence cleanup (Director-triggered only)** -> [`general/clean-evidence`](general/clean-evidence/SKILL.md)
-- **Single-chat `Producer-Reducer` Showrunner & `Tier 0–3` dispatch** -> [`roles/producer`](roles/producer/SKILL.md)
+- **Single-chat `Producer-Reducer` Showrunner & `Point 1–5` dispatch** -> [`roles/producer`](roles/producer/SKILL.md) ([`workflows/model-routing.md`](../workflows/model-routing.md), [`workflows/parallel-dispatch.md`](../workflows/parallel-dispatch.md))
 - **Department craft (`research`, `narrative`, `designer`, `balance`, `level`, `art-audio`, `architect`, `engineer`, `qa`)** -> [`roles/README.md`](roles/README.md)

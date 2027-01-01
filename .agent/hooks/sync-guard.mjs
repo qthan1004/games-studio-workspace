@@ -61,6 +61,44 @@ function incrementStrike(gateDir, slug, gitStatusHash) {
   return state.strikes;
 }
 
+function findRecentIteratingStepGate(workspace, cwd) {
+  const stepGateDir = path.join(workspace, '.agent-runs', 'step-gates');
+  if (!fs.existsSync(stepGateDir)) return null;
+  const normCwd = path.resolve(cwd).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const maxAgeMs = 2 * 60 * 60 * 1000;
+  const now = Date.now();
+  let latest = null;
+  for (const entry of fs.readdirSync(stepGateDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith('.json') || entry.name.startsWith('.nudge-')) continue;
+    const full = path.join(stepGateDir, entry.name);
+    let stat;
+    try {
+      stat = fs.statSync(full);
+    } catch {
+      continue;
+    }
+    if (now - stat.mtimeMs > maxAgeMs) continue;
+    let receipt;
+    try {
+      receipt = JSON.parse(fs.readFileSync(full, 'utf8'));
+    } catch {
+      continue;
+    }
+    const isIterating = receipt?.status === 'ITERATING' ||
+      Object.values(receipt?.gates || {}).some(g => g?.status === 'ITERATING');
+    if (!isIterating || !receipt?.assetDir) continue;
+    const normAsset = path.resolve(receipt.assetDir).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    const matchesCwd = normAsset === normCwd ||
+      normAsset.startsWith(normCwd + '/') ||
+      normCwd.startsWith(normAsset + '/');
+    if (!matchesCwd) continue;
+    if (!latest || stat.mtimeMs > latest.mtimeMs) {
+      latest = { receipt, stepGateDir, mtimeMs: stat.mtimeMs };
+    }
+  }
+  return latest;
+}
+
 let raw = '';
 const timer = setTimeout(() => respond({ decision: 'allow' }), 4000);
 process.stdin.setEncoding('utf8');
@@ -80,20 +118,23 @@ process.stdin.on('end', () => {
       return respond({ decision: 'allow' });
     }
 
-    const projectRoot = findProjectRoot(payload.cwd || process.cwd());
-    if (!projectRoot) return respond({ decision: 'allow' });
+    const cwd = payload.cwd || process.cwd();
+    const workspace = resolveWorkspace();
+    const projectRoot = findProjectRoot(cwd);
 
-    const registryPath = path.join(projectRoot, 'departments', 'registry.yaml');
-    if (fs.existsSync(registryPath)) {
-      const regText = fs.readFileSync(registryPath, 'utf8');
-      const pathMatches = [...regText.matchAll(/^\s*(?:owner|data_path)\s*:\s*["']?([^"'\r\n#]+)["']?/gm)];
-      for (const match of pathMatches) {
-        const rel = match[1].trim();
-        if (rel && !fs.existsSync(path.join(projectRoot, rel))) {
-          return respond({
-            decision: 'continue',
-            reason: `Full-Chain Sync Guard: departments/registry.yaml points to missing path '${rel}'. Reconcile registry.yaml and MOC.md before finishing.`
-          });
+    if (projectRoot) {
+      const registryPath = path.join(projectRoot, 'departments', 'registry.yaml');
+      if (fs.existsSync(registryPath)) {
+        const regText = fs.readFileSync(registryPath, 'utf8');
+        const pathMatches = [...regText.matchAll(/^\s*(?:owner|data_path)\s*:\s*["']?([^"'\r\n#]+)["']?/gm)];
+        for (const match of pathMatches) {
+          const rel = match[1].trim();
+          if (rel && !fs.existsSync(path.join(projectRoot, rel))) {
+            return respond({
+              decision: 'continue',
+              reason: `Full-Chain Sync Guard: departments/registry.yaml points to missing path '${rel}'. Reconcile registry.yaml and MOC.md before finishing.`
+            });
+          }
         }
       }
     }
@@ -102,33 +143,47 @@ process.stdin.on('end', () => {
       return respond({ decision: 'allow' });
     }
 
-    const gitInfo = getGitStatusInfo(projectRoot);
-    if (!gitInfo.isGit || !hasProtectedChanges(gitInfo.porcelain)) {
-      return respond({ decision: 'allow' });
-    }
-
-    const workspace = resolveWorkspace();
-    const gateDir = path.join(workspace, '.agent-runs', 'producer-gate');
-    const slug = getProjectSlug(projectRoot);
-    const receiptPath = path.join(gateDir, `${slug}.json`);
-    if (fs.existsSync(receiptPath)) {
-      try {
-        const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
-        if (receipt.ok === true && receipt.gitStatusHash === gitInfo.hash) {
-          return respond({ decision: 'allow' });
+    if (projectRoot) {
+      const gitInfo = getGitStatusInfo(projectRoot);
+      if (gitInfo.isGit && hasProtectedChanges(gitInfo.porcelain)) {
+        const gateDir = path.join(workspace, '.agent-runs', 'producer-gate');
+        const slug = getProjectSlug(projectRoot);
+        const receiptPath = path.join(gateDir, `${slug}.json`);
+        let hasValidReceipt = false;
+        if (fs.existsSync(receiptPath)) {
+          try {
+            const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+            if (receipt.ok === true && receipt.gitStatusHash === gitInfo.hash) {
+              hasValidReceipt = true;
+            }
+          } catch { /* treat invalid receipt as missing */ }
         }
-      } catch { /* treat invalid receipt as missing */ }
+        if (!hasValidReceipt) {
+          const strikes = incrementStrike(gateDir, slug, gitInfo.hash);
+          if (strikes < 3) {
+            return respond({
+              decision: 'continue',
+              reason: `Producer Gate: modified departments/, data/, PROJECT.md, or STYLE_ANCHOR.md without a matching producer-reducer.mjs receipt for '${slug}' (strike ${strikes}/2). Run producer-reducer.mjs audit or end with a '?' question for the Director.`
+            });
+          }
+        }
+      }
     }
 
-    const strikes = incrementStrike(gateDir, slug, gitInfo.hash);
-    if (strikes >= 3) {
-      return respond({ decision: 'allow' });
+    const iterating = findRecentIteratingStepGate(workspace, cwd);
+    if (iterating) {
+      const slug = iterating.receipt.slug || 'step';
+      const fingerprint = `${iterating.receipt.updatedAt || iterating.mtimeMs}:${iterating.receipt.status}`;
+      const strikes = incrementStrike(iterating.stepGateDir, `step-${slug}`, fingerprint);
+      if (strikes < 3) {
+        return respond({
+          decision: 'continue',
+          reason: `Step Gate Guard: asset '${iterating.receipt.assetDir}' has an ITERATING step-gate receipt (strike ${strikes}/2). Resolve step-gate.mjs with a passing 5-10 line qc_evidence pair or end with '?' / 🚨 Andon to ask the Director.`
+        });
+      }
     }
 
-    return respond({
-      decision: 'continue',
-      reason: `Producer Gate: modified departments/, data/, PROJECT.md, or STYLE_ANCHOR.md without a matching producer-reducer.mjs receipt for '${slug}' (strike ${strikes}/2). Run producer-reducer.mjs audit or end with a '?' question for the Director.`
-    });
+    return respond({ decision: 'allow' });
   } catch {
     return respond({ decision: 'allow' });
   }

@@ -8,8 +8,10 @@ import {
   getProjectSlug,
   parseLexicalGuard,
   parseRegistryEntities,
+  readStepGateReceipt,
   resolveWorkspace,
-  scanBannedTerms
+  scanBannedTerms,
+  validateQcPair
 } from './lib/studio-gates.mjs';
 
 const VALID_ROLES = ['narrative', 'designer', 'balance', 'level', 'art-audio', 'architect', 'engineer', 'research'];
@@ -238,9 +240,13 @@ if (role === 'art-audio') {
   for (const dirName of runtimeRoots) {
     const dirPath = path.join(projectRoot, dirName);
     for (const file of walkFiles(dirPath)) {
+      const relRuntime = path.relative(projectRoot, file).replace(/\\/g, '/');
       const ext = path.extname(file).toLowerCase();
       if (leakExts.has(ext)) {
-        errors.push(`Leaked working source file in runtime dir: ${path.relative(projectRoot, file).replace(/\\/g, '/')}`);
+        errors.push(`Leaked working source file in runtime dir: ${relRuntime}`);
+      }
+      if (/(?:^|\/)qc_evidence(?:\/|$)/i.test(relRuntime)) {
+        errors.push(`Leaked temporary qc_evidence file in runtime dir: ${relRuntime}`);
       }
     }
   }
@@ -249,6 +255,7 @@ if (role === 'art-audio') {
     errors.push('NOT_ASSESSED: supply --touched for asset evidence.');
   }
   const graphs = new Map();
+  const touchedAssetDirs = new Set();
   for (const rel of touchedList) {
     const file = path.resolve(projectRoot, rel);
     const relative = path.relative(projectRoot, file).replace(/\\/g, '/');
@@ -257,6 +264,16 @@ if (role === 'art-audio') {
       continue;
     }
     try {
+      if (/(?:^|\/)qc_evidence\/[^/]+\.md$/i.test(relative)) {
+        const qc = validateQcPair(file);
+        if (!qc.ok) {
+          for (const qcErr of qc.errors) errors.push(`${rel}: ${qcErr}`);
+        }
+      }
+      const assetDirMatch = relative.match(/^(assets_source\/[^/]+\/[^/]+)(?:\/|$)/i);
+      if (assetDirMatch) {
+        touchedAssetDirs.add(path.join(projectRoot, assetDirMatch[1]));
+      }
       if (/\.glb$/i.test(file)) {
         readGlb(fs.readFileSync(file));
         for (const root of runtimeRoots) {
@@ -282,6 +299,20 @@ if (role === 'art-audio') {
       }
     } catch (error) {
       errors.push(rel + ': ' + error.message);
+    }
+  }
+  const wsForGates = resolveWorkspace();
+  for (const assetDir of touchedAssetDirs) {
+    const receipt = readStepGateReceipt(wsForGates, assetDir);
+    if (!receipt) continue;
+    const relAsset = path.relative(projectRoot, assetDir).replace(/\\/g, '/');
+    if (receipt.gates?.G0?.status === 'BLOCKED_NEEDS_SPLITTING') {
+      errors.push(`${relAsset}: step-gate G0 is BLOCKED_NEEDS_SPLITTING.`);
+      continue;
+    }
+    const latestKey = ['G4', 'G3', 'G2', 'G1', 'G0'].find(k => receipt.gates?.[k]);
+    if (latestKey && receipt.gates[latestKey]?.status !== 'PASS') {
+      errors.push(`${relAsset}: latest step-gate ${latestKey} status is '${receipt.gates[latestKey]?.status}' (expected PASS).`);
     }
   }
   for (const [graph, runtime] of graphs) {

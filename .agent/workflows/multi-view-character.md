@@ -1,17 +1,17 @@
 ---
 name: multi-view-character
-version: "1.2.0"
-released: "2026-12-31"
-description: Provider-neutral workflow for Master -> Optimize character and creature creation covering multi-angle reference packs, iterative Reference-Fit construction (observations/edit/solved-fit replay), quadruped boundaries, and Optimize runtime binding.
+version: "2.2.0"
+released: "2027-01-01"
+description: Provider-neutral Master -> Optimize G0-G4 tactical workflow for humanoid and quadruped character production covering multi-angle turnaround plates, Direct Poly-by-Poly & Reference-Fit construction, rigid pose ratios, Plain-Shell garments, reversible skin masks with 312-ray sweeps, parametric base checks, and Optimize runtime binding.
 ---
 
-# Workflow: Multi-Angle & Reference-Fit Character Pipeline (`Master -> Optimize`)
+# Workflow W3: Multi-View & Reference-Fit Character Pipeline (`Master -> Optimize`, `G0 -> G4`)
 
-Used by [character-gen](../skills/general/character-gen/SKILL.md) and [art-audio](../skills/roles/art-audio/SKILL.md) for consistent custom characters, creatures, directional sprites, and 3D reference/fit packs across any engine.
+Used by [character-gen](../skills/general/character-gen/SKILL.md) and [art-audio](../skills/roles/art-audio/SKILL.md) for custom characters, creatures, directional sprites, and 3D character packs across any engine. Pair with [W1](art-material-intake-and-split.md) for sub-material intake and [W4](stylized-hair-and-npr-shading.md) for hair volumes and NPR shading.
 
-## Directory Layout per Character
+## 1. Directory Layout per Character
 
-Store masters and reference packs in `assets_source/characters/<char-id>/` and runtime exports plus `asset-manifest.json` in `<asset_root>/characters/<char-id>/`:
+Store masters, reference plates, fitting records, and temporary `qc_evidence/` in `assets_source/characters/<char-id>/`; export only runtime assets and `asset-manifest.json` to `<asset_root>/characters/<char-id>/`:
 
 ```text
 assets_source/characters/<char-id>/
@@ -21,49 +21,73 @@ assets_source/characters/<char-id>/
 │   └── face_iso_pitch_plus25_*.png   # Elevated/low pitch angles matching game camera
 ├── 01_body_front_anchor.png          # Step 2A: Canonical 0-deg full-body (locked to face)
 ├── body_angles/                      # Step 2B: 10-20 directional full-body views
-└── reference_fit/                    # Optional Reference-Fit track (Master phase)
-    ├── observations.json             # Measured landmarks & camera/reference notes
-    ├── edit.json                     # Explicit artist/parameter adjustments
-    └── solved_fit.json               # Deterministic solved cage/fit output
+├── reference_fit/                    # Clean-room Reference-Fit determinism records
+│   ├── observations.json             # Measured landmarks & camera/reference notes
+│   ├── edit.json                     # Explicit artist/parameter adjustments
+│   └── solved_fit.json               # Deterministic solved cage/fit output
+└── qc_evidence/                      # Temporary G1-G3 5-10 line Vietnamese QC pairs (pruned at G4)
 ```
 
-## Source, Anatomy & Non-Humanoid Boundaries
+## 2. Source, Anatomy & Non-Humanoid / Quadruped Branch
 
-Use face and full-body packs strictly as identity and proportion references. Build hair masses, garments, armor shells, harnesses, and gear as independent parts with their own profiles, contacts, and isolated plates via [modular-asset-assembly](modular-asset-assembly.md). Preserve continuous skin anatomy, deformation loops, face loops, and UV continuity (early structure per [modular-asset-gen](../skills/general/modular-asset-gen/SKILL.md)). For **non-humanoids and quadrupeds**, replace biped face/proportion rules with species-specific landmarks, spine/neck/tail/jaw loops, gait cycles, and paw/hoof/claw contact checks.
+Use face and full-body packs strictly as identity and proportion references. Build hair masses, garments, armor shells, harnesses, and gear as independent modular parts via [W2](modular-asset-assembly.md) and [W4](stylized-hair-and-npr-shading.md). Preserve continuous skin anatomy, deformation loops, face loops, and UV continuity (early structure per [modular-asset-gen](../skills/general/modular-asset-gen/SKILL.md)).
 
-## Track 1 — Provider-Neutral Multi-Angle Reference Pack (`phase: master`)
+- **Non-Humanoid & Quadruped Branch:** Never force humanoid proportions, biped face loops, or humanoid bone maps onto quadrupeds or winged beasts. Register species-specific skull, shoulder, hip, limb, and ground landmarks; lay out continuous spine, neck, tail, jaw, and haunch deformation loops; validate species gait cycles and paw/hoof/claw ground contact; fit collars, harnesses, saddles, and armor plates as independent parts with fur/skin clearance.
 
-Provider names (e.g., `image-generator`, local diffusion, or licensed API generators) are **replaceable examples only** — never mandate one vendor. Use a token-bound keyable studio background and style specs from `STYLE_ANCHOR.md` / `art-bible.md`.
+## 3. Provider-Neutral Multi-Angle Reference Pack (`phase: master`)
 
-1. **Step 1A — Front Face / Head Anchor (`00_face_front_anchor.png`):** Generate `1` straight-on (`0°` yaw, `0°` pitch) head anchor locking line weight, shading ramp, eye/facial landmarks, and hair/ear silhouette.
-2. **Step 1B — `10–20` Multi-Angle Head Pack (`face_angles/`):** Conditioned on `00_face_front_anchor.png`, generate `10–20` head views (horizontal yaw steps covering `0°..330°` plus elevated/low pitch views matching the game camera). Verify asymmetric hair locks, scars, eyewear, and neck junctions stay consistent.
-3. **Step 2A — Front Full-Body Anchor (`01_body_front_anchor.png`):** Conditioned on the locked head anchor, generate `1` straight-on (`0°`) standing/A-pose body locking project-defined proportions, silhouette, attire, and footwear.
-4. **Step 2B — `10–20` Multi-Angle Full-Body Pack (`body_angles/`):** Conditioned on `01_body_front_anchor.png` + `face_angles/`, generate `10–20` full-body views covering `360°` yaw plus gameplay pitch.
+Provider names (e.g., `image-generator`, local diffusion, or licensed API generators) are **replaceable examples only**. Use a token-bound keyable studio backdrop and style anchors from `STYLE_ANCHOR.md` / `art-bible.md`:
 
-## Track 2 — Provider-Neutral Reference-Fit Method (`phase: master`)
+1. **Step 1A — Front Face / Head Anchor (`00_face_front_anchor.png`):** Lock `1` straight-on (`0°` yaw, `0°` pitch) anchor defining line weight, shading ramp, facial landmarks, and hair/ear silhouette.
+2. **Step 1B — `10–20` Multi-Angle Head Pack (`face_angles/`):** Conditioned on `00_face_front_anchor.png`, generate `10–20` views spanning `0°..330°` yaw plus gameplay pitch; verify asymmetric locks, scars, eyewear, and neck junctions.
+3. **Step 2A — Front Full-Body Anchor (`01_body_front_anchor.png`):** Conditioned on the locked head anchor, generate `1` straight-on (`0°`) A-pose/standing body locking project proportions, silhouette, attire, and footwear.
+4. **Step 2B — `10–20` Multi-Angle Full-Body Pack (`body_angles/`):** Conditioned on `01_body_front_anchor.png` + `face_angles/`, generate `10–20` views covering `360°` yaw plus gameplay pitch.
 
-Use this method-only construction loop when fitting custom 3D characters from multi-angle references (ship zero third-party meshes or presets unless licensed and approved):
+## 4. Tactical Toolbox (Free Solutions) vs Hard `step-gate.mjs` Goals (`G0 -> G4`)
 
-1. **Separate 3 Files & Byte-Identical Replay:** Keep `observations` (measured landmarks), `edit` (explicit adjustments), and `solved-fit` (computed fit output) in distinct files. Require **byte-identical replay** regenerating `solved-fit` from `observations` + `edit` before accepting any manual sculpt or edit.
-2. **Low Cage Fit First:** Fit a low-resolution base cage to the locked landmarks first, establishing coarse proportions, joint placement, and clean deformation/face loop flow (`phase: master` early structure).
-3. **Subdivide -> Refit:** Subdivide the verified low cage once to reach target Master contour density, then refit fine facial and anatomical features against multi-angle plates. Retain the low cage as a starting point for `phase: optimize` retopology.
-4. **Layered Independent Parts:** Build hair masses, garments, armor, and props as separate parts mapped to surface coordinates with measured clearance offsets (tight vs loose volume for hems and sleeves).
-5. **Multi-Angle, Hidden-Skin & Hair-Root Checks:** Inspect aligned multi-angle renders with blind A/B judge + non-regression ([modular-asset-assembly](modular-asset-assembly.md)). Run a **hidden-skin spherical ray sweep** to flag fully occluded skin regions (report only in Master; any culling is approved in Optimize) and a **hair-root attachment check** verifying hair locks seat cleanly at scalp/ear anchors without gaps.
-6. **Facial expressions:** Master rigs may author blendshapes freely alongside face UV layouts that leave UV-offset open. Measure both paths in `phase: optimize` before locking runtime expression tech.
+Workers freely choose or switch modeling approaches (`Direct Poly-by-Poly`, `Reference-Fit` cage, `SubD`, `Sculpt + Retopo`, or authorized parametric bases) while every gate locks measurable physical and visual goals via `step-gate.mjs`.
 
-## Optional External Parametric Base Checklist (Vendor-Neutral)
+### G0 · Sub-Material Intake & Single-Piece Lock
+- Run [W1](art-material-intake-and-split.md) intake on reference plates / separated RGBA sub-materials, then lock `1` active piece:
+  `node .agent/tools/step-gate.mjs check --workflow character-fit --gate G0 --asset-dir <dir> --piece <piece_id> --json`
+- If `BLOCKED_NEEDS_SPLITTING`, STOP and propose splitting before modeling.
 
-When evaluating any authorized external base mesh or generator:
+### G1 · View Registration, Stylized Face/Body Topology & Rigid Pose Lock
+- **4 Horizontal Registration Lines & Holdout `3/4` View:** Align `0°` front and `90°` side orthographic plates on **4 horizontal lines** — (1) crown, (2) brow/upper-eye line, (3) nose tip, (4) chin — before placing geometry. **Hold out an independent `3/4` oblique view** (`~35°–45°`) purely for silhouette/cheek verification so overfitting `0°/90°` cannot pass a broken `3/4` cheek.
+- **Tactical Toolbox — Stylized Face (`Direct Poly-by-Poly` or Equivalent):**
+  1. **4 Essential Face Loops:** (a) **`Concentric Eye Ring`** (`6`-segment upper/lower eyelid curves, outer eye corner recessed `+Y` along skull cylinder, `1–2 mm` eyelid thickness rim), (b) **`Oval Mouth Loop`** (`6`-segment lip curves tapering cleanly into cheek), (c) **`Nasolabial / Cheek Guard Loop`** isolating mouth motion from eyelids, and (d) **`Jaw-to-Temple Silhouette Loop`** forming a clean kite-shield cheek plane turning cleanly under the ear at `35°–45°`.
+  2. **Narrow Nasal Bridge & Gentle Philtrum:** Run a clean, narrow central nasal bridge with a **gentle, shallow philtrum and chin hollow** so stepped cel shading never casts harsh mustache-like shadows beneath the nose.
+  3. **Sealed `mouth bag` + Teeth/Tongue:** Extrude the inner lip ring inward into a **closed `mouth bag`** housing separate upper/lower dental arches and a simplified tongue so open-mouth poses never show through the neck/skull.
+  4. **Intentional Pole Placement:** Keep inner eyelids, mouth corners, and lower cheek `100%` quads; park all `3-pole`/`5-pole` vertices and `3-to-1`/`2-to-1` loop reductions in quiet regions (upper cheekbone crest, forehead hairline, temples, under-chin).
+  5. **`1x` Catmull-Clark & 3-Layer Eye Stack:** Fit the low cage first, subdivide the connected head + body **`1x` with Catmull-Clark** and refit (retaining the low cage for Optimize retopo). Build eyes as **3 separate components**: flattened **`Sclera`**, recessed **`Concave Iris`** disc for depth/gaze keys, and floating **`3D Lash` / eyebrow strips**.
+- **Tactical Toolbox — Body, Bust & Rigid Extremities:**
+  - Fit the **rib cage and bust independently** (keeping bust volume outside the underarm deformation zone) and check sections above, at, and below apex.
+  - When lowering arms or posing limbs, distribute twist along the forearm/lower leg and carry each protected **hand, foot, and digit** as a rigid frame beyond the wrist/ankle transition so **min/max posed-to-fitted edge-length ratio `== 1.0`** within numerical precision.
+- **Clean-Room Reference-Fit Determinism:** Keep `observations.json`, `edit.json`, and `solved_fit.json` strictly separate; prove **byte-identical replay** (`--replay-a` / `--replay-b` SHA-256 match) regenerating `solved_fit.json` before manual sculpting.
+- **Hard Goal (`step-gate.mjs` G1):** `0` non-manifold edges after `0.0001 mm` weld (`0` over-shared if intentional open-sheet), `0` degenerate tris or inverted quad corners (`n·(p×q) > 0`), byte-identical replay (when fitting is used), `0°/90°` + held-out `3/4` proof renders (`>= 2`), protected hand/foot rigid ratio `== 1.0`, and paired `5–10`-line Vietnamese `qc_evidence/<stem>.{png,md}` (`<= 3` retry/solution-switch loops before `🚨 Andon`).
 
-1. Verify project sourcing rules and record **code** and **data** licenses separately, plus version pins, release hashes, repeat-export determinism, and provenance. Keep restricted data private during evaluation.
+### G2 · Plain-Shell Garments, Reversible Skin Mask & `312`-Ray Sweep
+- **`Plain-Shell` Garment Structure:** Fit plain garment shells over the complete intact body first (trims, belts, and outlines hidden). Turn fitted hems and cuffs inward with a **rolled `facing`** extending behind the contact line. Verify trousers form **two independent leg tubes joined by a continuous crotch panel** (reject a single skirt tube with a painted center seam). Inspect grazing and underside angles for `0` exposed single-sided cut edges.
+- **User Permission & Reversible Skin Mask:** Ask the Director explicitly before hiding covered skin; never delete base body polygons. Link a **reversible per-outfit mask** so removing or swapping garments restores intact skin cleanly.
+- **`312`-Ray Spherical Visibility Sweep:** On the evaluated + skinned mesh across rest and extreme poses (outlines/hair/props hidden), sample every newly exposed mask boundary vertex plus `5` interior points per edge (`0.06, 0.25, 0.50, 0.75, 0.94`) across **`312` directions** (`24` azimuths at `15°` steps × `13` elevations from `-75°..+75°` plus `-88°/+88°`). Require **`0` exposed cut edges, holes, or unintended skin leaks**, plus a separate triangle-intersection clearance pass.
+- **Surface, UVs & Face Normal Proxy:** Ensure clean `TEXCOORD_0` UVs (keeping both `UV-offset` and `blendshape` paths open) and pair stylized faces with `Face_Proxy_Mask` / `Head-Bone Face SDF` per [W4](stylized-hair-and-npr-shading.md).
+- **Hard Goal (`step-gate.mjs` G2):** Valid `TEXCOORD_0` + `materials >= 1`, Plain-Shell underside + `312`-ray sweep proof renders (`>= 2`), and passing `qc_evidence/`.
+
+### G3 · Optimize Rig, Twist Weights, Expression Runtime & Fresh Reopen
+Derive runtime deliverables **only** from an accepted `master_ref`, gated by measured project `registry.yaml` caps:
+- **2D / 2.5D Directional Sprites:** Generate pose frames conditioned on matching `body_angles/` views, strip backdrop to clean RGBA, normalize foot pivot `(0.5, 1.0)`, and bind yaw-sector switching (`sector = (((Math.round(((charYaw - camYaw) / TWO_PI) * N) % N) + N) % N)`).
+- **3D Runtime Rig & Twist Bones:** Retopo from the verified low cage/Master, bake `Normal/AO/Curvature`, pack LODs/atlases, apply approved reversible hidden-skin masks, normalize weights (`<= 4` bone influences per vertex), and bind **`UpperArm`/`ForeArm`/`Thigh` twist bones** to prevent candy-wrapper joint collapse.
+- **`UV-offset` vs `blendshape whitelist`:** Choose facial runtime tech by engine measurement in `registry.yaml` (dense multi-unit tactical scenes favor `UV-offset` + 2D portraits; hero close-ups measure a small `blendshape whitelist`).
+- **Fresh GLB Reopen & Real-Clip `foot-drift`:** Reopen exported `.glb` fresh (`--reopen-report` verifying `ok: true`, material colors, `tris > 0`, custom properties, weights, sockets). Measure world-space **`foot-drift`** on a real locomotion clip **plus a deliberately slipped negative test** to prove the drift detector catches real slips.
+- **Hard Goal (`step-gate.mjs` G3):** Run `step-gate.mjs check --workflow character-fit --gate G3 --asset-dir <dir> --reopen-report <reopen.json> --blind-report <blind.json> --nonregress-report <nonregress.json> --qc-pair qc_evidence/<stem>.md --json` (with `--graph` + `--runtime` when assembled).
+
+### G4 · Director Approval & QC Evidence Pruning
+Run `node .agent/tools/step-gate.mjs prune-qc --asset-dir <dir> --approved --json` immediately after Director approval so `0` temporary `qc_evidence/` files remain.
+
+## 5. Optional External Parametric Base Checklist (Vendor-Neutral)
+
+When evaluating any authorized external parametric base mesh or generator:
+1. Verify project sourcing rules and record **code** and **data** licenses separately, plus version pins, release hashes, repeat-export determinism, and provenance. Keep restricted data local during evaluation.
 2. Validate the **entire parameter vector** together after any edit (coupled constraints can invalidate neighboring dimensions); document dependencies before regenerating.
 3. Hash ordered topology, UV, joint-index, and weight buffers per preset/LOD separately from physical dimensions; verify correspondence before reusing surface bindings across presets.
 4. Inspect the exported asset in the **target engine importer** (not only a browser preview): check primitives, joints, weight normalization and influence caps, constraints, morphs, garments, extreme joint poses, and simultaneous expressions.
-
-## Optimize Phase Runtime Binding (`phase: optimize`)
-
-Derive runtime deliverables **only** from an accepted `master_ref`, gated by measured project `registry.yaml` caps:
-
-- **2D / 2.5D Directional Sprites:** Generate pose frames (`idle`, `walk`, `interact`, `rest`, or project-defined actions) conditioned on matching `body_angles/` views, strip key background to clean RGBA, normalize foot pivot `(0.5, 1.0)`, and bind yaw-sector switching (`sector = (((Math.round(((charYaw - camYaw) / TWO_PI) * N) % N) + N) % N)`).
-- **3D Runtime Rig:** Retopologize (starting from the low cage or Master), bake `Normal` / `AO` / `Curvature`, build LODs/atlases, apply approved hidden-skin masks (restorable on unequip), transfer/normalize weights within engine influence limits, and select UV-offset atlas vs small blendshape whitelist by measurement.
-- **Reopen & Motion Verification:** Reopen exported GLBs fresh to verify material colors, reported `tris`, and semantic custom properties. Record clip name, frame range, stance samples, world-space foot drift (plus a negative slipped test), and socket parent/orientation on both Master and Optimize exports; hold approval on missing evidence.

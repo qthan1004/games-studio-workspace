@@ -10,8 +10,26 @@ const ROLE_RULES = {
   designer: { allow: [/(^|\/)departments\/02_game_design\//i, /(^|\/)departments\/registry\.yaml$/i] },
   balance: { allow: [/(^|\/)departments\/03_balance_economy\//i, /(^|\/)departments\/registry\.yaml$/i, /(^|\/)data\/balance\//i, /(^|\/)tools\/simulators\//i] },
   level: { allow: [/(^|\/)departments\/04_level_world\//i, /(^|\/)data\/levels\//i] },
-  'art-audio': { allow: [/(^|\/)departments\/05_art_vfx_audio\//i, /(^|\/)(assets|assets_source|public\/assets|Content)\//i] },
-  architect: { allow: [/(^|\/)departments\/06_architecture_tech\//i, /(^|\/)PROJECT\.md$/i, /(^|\/)STYLE_ANCHOR\.md$/i, /(^|\/)departments\/registry\.yaml$/i] },
+  'art-audio': {
+    allow: [
+      /(^|\/)departments\/05_art_vfx_audio\//i,
+      /(^|\/)(assets|assets_source|public\/assets|Content)\//i,
+      /(^|\/)Artist-lab\//i,
+      /(^|\/)documents\/.+\.md$/i
+    ]
+  },
+  architect: {
+    allow: [
+      /(^|\/)departments\/06_architecture_tech\//i,
+      /(^|\/)PROJECT\.md$/i,
+      /(^|\/)STYLE_ANCHOR\.md$/i,
+      /(^|\/)departments\/registry\.yaml$/i,
+      /(^|\/)\.agent\/(PREFLIGHT|DIRECTOR_PROFILE)\.md$/i,
+      /(^|\/)\.agent\/(skills|workflows)\//i,
+      /(^|\/)(AGENTS|CLAUDE|GEMINI)\.md$/i,
+      /(^|\/)Artist-lab\/skills-lab\//i
+    ]
+  },
   engineer: { deny: [/(^|\/)departments\/0[1-5]_/i] }
 };
 

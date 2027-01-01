@@ -9,6 +9,46 @@
       }
     ]
   },
+  "studio-skill-map-reminder": {
+    "enabled": true,
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/skill-map-reminder.mjs",
+        "timeout": 5
+      }
+    ]
+  },
+  "subagent-point-dispatch-guard": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "invoke_subagent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/subagent-dispatch-guard.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "art-sequential-step-guard": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/art-step-guard.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
   "department-write-guard": {
     "enabled": true,
     "PreToolUse": [
