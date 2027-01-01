@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import { rasterInfo } from '../check-modular-assembly.mjs';
 
 export const DEFAULT_BUDGETS = {
@@ -190,8 +191,13 @@ export function resolveAssetDirFromPath(filePath) {
 }
 
 const ROLE_NAME_RE = /^[a-z][a-z-]*$/;
-const ROLE_TAG_RE = /(?:^|\n|\bcontent=)\s*ROLE\s*:\s*([a-z-]+)\b/im;
-const USER_ROLE_TAG_RE = /^\s*ROLE\s*:\s*([a-z-]+)\b/im;
+const USER_ROLE_TAG_RE = /^\s*ROLE\s*:\s*([a-z-]+)\b/i;
+const DIRECT_SYSTEM_MESSAGE_ROLE_RE = /^\s*(?:The following is a <SYSTEM_MESSAGE>[^\r\n]*\r?\n\s*)?(?:<SYSTEM_MESSAGE>\s*)?\[Message\](?:(?!\bcontent=)[^\r\n])*\bcontent=[ \t]*ROLE[ \t]*:[ \t]*([a-z-]+)\b/i;
+const SYSTEM_DIRECT_ROLE_RE = /^\s*(?:<SYSTEM_MESSAGE>\s*)?ROLE\s*:\s*([a-z-]+)\b/i;
+const SYSTEM_MESSAGE_ROLE_RE = /^\[Message\](?:(?!\bcontent=)[^\r\n])*\bcontent=[ \t]*ROLE[ \t]*:[ \t]*([a-z-]+)\b/im;
+const TRANSCRIPT_CHUNK_BYTES = 32768;
+const TRANSCRIPT_MAX_HEAD_BYTES = 524288;
+const TRANSCRIPT_MAX_HEAD_LINES = 8;
 
 function isAllowedRole(role, allowedRoles) {
   const norm = String(role || '').trim().toLowerCase();
@@ -221,97 +227,143 @@ function extractTranscriptStepText(step) {
   );
 }
 
+function inspectTranscriptStep(step, allowedRoles) {
+  const src = String(step?.source || '').toUpperCase();
+  const typ = String(step?.type || '').toUpperCase();
+  const msgRole = String(step?.role || step?.message?.role || '').toLowerCase();
+
+  if (src === 'MODEL' || msgRole === 'assistant' || typ === 'PLANNER_RESPONSE') {
+    return { done: true, role: '' };
+  }
+
+  if (src.startsWith('USER') || typ === 'USER_INPUT' || msgRole === 'user') {
+    const text = extractTranscriptStepText(step);
+    const userMatch = USER_ROLE_TAG_RE.exec(text);
+    if (userMatch) {
+      const tagged = userMatch[1].toLowerCase();
+      return { done: true, role: isAllowedRole(tagged, allowedRoles) ? tagged : '' };
+    }
+    return { done: true, role: '' };
+  }
+
+  const isSystemStep = src === 'SYSTEM' || (!src && msgRole === 'system');
+  if (!isSystemStep) return { done: false };
+
+  const text = extractTranscriptStepText(step);
+  const sysMatch = SYSTEM_DIRECT_ROLE_RE.exec(text) || SYSTEM_MESSAGE_ROLE_RE.exec(text);
+  if (sysMatch) {
+    const tagged = sysMatch[1].toLowerCase();
+    return { done: true, role: isAllowedRole(tagged, allowedRoles) ? tagged : '' };
+  }
+
+  return { done: false };
+}
+
+function readRoleFromTranscriptHead(filePath, allowedRoles) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, 'r');
+  } catch {
+    return '';
+  }
+
+  try {
+    const chunkBuf = Buffer.allocUnsafe(TRANSCRIPT_CHUNK_BYTES);
+    const decoder = new StringDecoder('utf8');
+    let totalRead = 0;
+    let carry = '';
+    let seen = 0;
+    let isFirstChunk = true;
+
+    const processLine = rawLine => {
+      const line = rawLine.trim();
+      if (!line) return { done: false };
+      if (seen >= TRANSCRIPT_MAX_HEAD_LINES) return { done: true, role: '' };
+      seen++;
+
+      let step;
+      try {
+        step = JSON.parse(line);
+      } catch {
+        return { done: false };
+      }
+      if (!step || typeof step !== 'object') return { done: false };
+      return inspectTranscriptStep(step, allowedRoles);
+    };
+
+    while (totalRead < TRANSCRIPT_MAX_HEAD_BYTES && seen < TRANSCRIPT_MAX_HEAD_LINES) {
+      const toRead = Math.min(TRANSCRIPT_CHUNK_BYTES, TRANSCRIPT_MAX_HEAD_BYTES - totalRead);
+      const bytesRead = fs.readSync(fd, chunkBuf, 0, toRead, totalRead);
+      if (bytesRead <= 0) break;
+      totalRead += bytesRead;
+
+      let chunkText = decoder.write(chunkBuf.subarray(0, bytesRead));
+      if (isFirstChunk) {
+        chunkText = chunkText.replace(/^\uFEFF/, '');
+        isFirstChunk = false;
+      }
+
+      const combined = carry + chunkText;
+      const lines = combined.split(/\r?\n/);
+      carry = lines.pop() ?? '';
+
+      for (const rawLine of lines) {
+        const outcome = processLine(rawLine);
+        if (outcome.done) return outcome.role;
+      }
+    }
+
+    const tail = carry + decoder.end();
+    if (tail && seen < TRANSCRIPT_MAX_HEAD_LINES) {
+      const outcome = processLine(tail);
+      if (outcome.done) return outcome.role;
+    }
+
+    return '';
+  } catch {
+    return '';
+  } finally {
+    try { fs.closeSync(fd); } catch { /* ignore close errors */ }
+  }
+}
+
 // Detect active role from env, direct prompt, or pre-model JSONL transcript head.
 export function detectActiveRoleFromPayload(payload, allowedRoles = null) {
   const envRole = String(process.env.STUDIO_ROLE || '').trim().toLowerCase();
-  if (envRole && isAllowedRole(envRole, allowedRoles)) return envRole;
+  if (envRole) return isAllowedRole(envRole, allowedRoles) ? envRole : '';
 
   const directText = String(payload?.lastUserInput || payload?.prompt || '');
-  const directMatch = directText.match(ROLE_TAG_RE);
+  const directMatch = USER_ROLE_TAG_RE.exec(directText) || DIRECT_SYSTEM_MESSAGE_ROLE_RE.exec(directText);
   if (directMatch) {
     const tagged = directMatch[1].toLowerCase();
     return isAllowedRole(tagged, allowedRoles) ? tagged : '';
   }
-  if (directText.trim().length > 0) return '';
 
   const rawPath = payload?.transcriptPath || payload?.transcript_path;
   if (!rawPath || typeof rawPath !== 'string' || !rawPath.trim()) return '';
+  const baseCwd = (typeof payload?.cwd === 'string' && payload.cwd.trim())
+    ? path.resolve(payload.cwd.trim())
+    : process.cwd();
   const trimmedPath = rawPath.trim();
-  const candidates = [trimmedPath];
-  if (path.basename(trimmedPath).toLowerCase() === 'transcript.jsonl') {
-    candidates.push(path.join(path.dirname(trimmedPath), 'transcript_full.jsonl'));
+  const resolvedPath = path.isAbsolute(trimmedPath) ? trimmedPath : path.resolve(baseCwd, trimmedPath);
+  const candidates = [resolvedPath];
+  if (path.basename(resolvedPath).toLowerCase() === 'transcript.jsonl') {
+    candidates.push(path.join(path.dirname(resolvedPath), 'transcript_full.jsonl'));
   }
 
   let filePath = '';
-  let fileSize = 0;
   for (const candidate of candidates) {
     try {
       const stat = fs.statSync(candidate);
       if (stat.isFile() && stat.size > 0) {
         filePath = candidate;
-        fileSize = stat.size;
         break;
       }
     } catch { /* try next candidate path */ }
   }
   if (!filePath) return '';
 
-  let headText = '';
-  try {
-    const len = Math.min(fileSize, 32768);
-    const buf = Buffer.alloc(len);
-    const fd = fs.openSync(filePath, 'r');
-    let bytesRead = 0;
-    try {
-      bytesRead = fs.readSync(fd, buf, 0, len, 0);
-    } finally {
-      fs.closeSync(fd);
-    }
-    headText = buf.toString('utf8', 0, bytesRead).replace(/^\uFEFF/, '');
-  } catch {
-    return '';
-  }
-
-  let seen = 0;
-  for (const rawLine of headText.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    if (seen >= 8) break;
-    seen++;
-
-    let step;
-    try {
-      step = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (!step || typeof step !== 'object') continue;
-
-    const src = String(step?.source || '').toUpperCase();
-    const typ = String(step?.type || '').toUpperCase();
-    const msgRole = String(step?.role || step?.message?.role || '').toLowerCase();
-
-    if (src === 'MODEL' || msgRole === 'assistant' || typ === 'PLANNER_RESPONSE') break;
-
-    if (src.startsWith('USER') || typ === 'USER_INPUT' || msgRole === 'user') {
-      const text = extractTranscriptStepText(step);
-      const userMatch = text.match(USER_ROLE_TAG_RE);
-      if (userMatch) {
-        const tagged = userMatch[1].toLowerCase();
-        if (isAllowedRole(tagged, allowedRoles)) return tagged;
-      }
-      break;
-    }
-
-    const text = extractTranscriptStepText(step);
-    const sysMatch = text.match(ROLE_TAG_RE);
-    if (sysMatch) {
-      const tagged = sysMatch[1].toLowerCase();
-      if (isAllowedRole(tagged, allowedRoles)) return tagged;
-    }
-  }
-
-  return '';
+  return readRoleFromTranscriptHead(filePath, allowedRoles);
 }
 
 export function decodeImageDimensions(bytes, filePath) {
