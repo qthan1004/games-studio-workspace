@@ -762,15 +762,26 @@ test('hooks & step-gate provenance: Author != Judge, SELF_JUDGING, FRESH_SESSION
 
   // 5. sync-guard: art-qa worker exempt + tail-reads transcriptPath JSONL (> 70 KB padding).
   const transcriptAsk = path.join(ws, 'transcript_ask.jsonl');
+  const transcriptAskGeneric = path.join(ws, 'transcript_ask_generic.jsonl');
   const transcriptPlain = path.join(ws, 'transcript_plain.jsonl');
   const padLine = JSON.stringify({ type: 'TOOL_OUTPUT', content: 'x'.repeat(8000) }) + '\n';
   fs.writeFileSync(transcriptAsk, padLine.repeat(10) + JSON.stringify({ type: 'PLANNER_RESPONSE', content: 'Should we rebuild the nose cage?' }) + '\n', 'utf8');
+  fs.writeFileSync(
+    transcriptAskGeneric,
+    padLine.repeat(10) +
+      JSON.stringify({ source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'Anh chốt nhé?' }) + '\n' +
+      JSON.stringify({ source: 'MODEL', type: 'GENERIC', content: 'Tool execution output without question mark' }) + '\n',
+    'utf8'
+  );
   fs.writeFileSync(transcriptPlain, padLine.repeat(10) + JSON.stringify({ type: 'PLANNER_RESPONSE', content: 'Still iterating on G1.' }) + '\n', 'utf8');
 
   res = runNode(syncGuard, [], { env, input: JSON.stringify({ cwd: ws, terminationReason: 'NO_TOOL_CALL', lastUserInput: 'ROLE: art-qa', lastResponse: 'Done.' }) });
   assert.equal(JSON.parse(res.stdout).decision, 'allow');
 
   res = runNode(syncGuard, [], { env, input: JSON.stringify({ cwd: ws, terminationReason: 'NO_TOOL_CALL', transcriptPath: transcriptAsk }) });
+  assert.equal(JSON.parse(res.stdout).decision, 'allow');
+
+  res = runNode(syncGuard, [], { env, input: JSON.stringify({ cwd: ws, terminationReason: 'NO_TOOL_CALL', transcriptPath: transcriptAskGeneric }) });
   assert.equal(JSON.parse(res.stdout).decision, 'allow');
 
   res = runNode(syncGuard, [], { env, input: JSON.stringify({ cwd: ws, terminationReason: 'NO_TOOL_CALL', transcriptPath: transcriptPlain }) });

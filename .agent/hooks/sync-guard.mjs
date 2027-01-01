@@ -28,7 +28,7 @@ function isWorkerSubagent(payload) {
 
 function extractAssistantText(obj) {
   if (!obj || typeof obj !== 'object') return '';
-  if (obj.type === 'PLANNER_RESPONSE' || obj.source === 'MODEL') {
+  if (obj.type === 'PLANNER_RESPONSE' || (obj.source === 'MODEL' && String(obj.type || '').toUpperCase() !== 'GENERIC')) {
     if (typeof obj.content === 'string' && obj.content.trim()) return obj.content;
     if (typeof obj.text === 'string' && obj.text.trim()) return obj.text;
   }
