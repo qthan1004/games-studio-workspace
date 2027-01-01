@@ -316,8 +316,10 @@ function loadSubmissionJson(assetDir, submissionPath) {
 }
 
 // Lint artist submission bundle for target hash integrity, required diagnostic sheets, and uniqueness.
-export function lintArtSubmission(assetDir, submissionPath) {
+export function lintArtSubmission(assetDir, submissionPath, opts = {}) {
   const resolvedDir = path.resolve(assetDir);
+  const expectedGateRaw = opts?.expectedGate ? String(opts.expectedGate).trim().toUpperCase() : '';
+  const expectedGate = ['G1', 'G2', 'G3'].includes(expectedGateRaw) ? expectedGateRaw : '';
   const errors = [];
   const warnings = [];
   const checkedFiles = [];
@@ -330,7 +332,7 @@ export function lintArtSubmission(assetDir, submissionPath) {
     return {
       ok: false,
       mode: 'unknown',
-      gate: 'G1',
+      gate: expectedGate || 'G1',
       targetPath: '',
       targetSha256: '',
       submission: null,
@@ -340,7 +342,11 @@ export function lintArtSubmission(assetDir, submissionPath) {
     };
   }
 
-  const gate = String(submission.gate || 'G1').toUpperCase();
+  const declaredGate = String(submission.gate || '').trim().toUpperCase();
+  if (expectedGate && declaredGate !== expectedGate) {
+    errors.push(`SUBMISSION_GATE_MISMATCH (submission.gate='${submission.gate || 'missing'}' !== expected '${expectedGate}').`);
+  }
+  const effectiveGate = expectedGate || declaredGate || 'G1';
   const targetRaw = String(submission.target_path || '').trim();
   const targetPath = targetRaw ? resolveMaybeRelative(resolvedDir, targetRaw) : '';
   const mode = String(submission.mode || (/\.(png|webp)$/i.test(targetPath) ? '2d' : '3d')).toLowerCase();
@@ -442,21 +448,21 @@ export function lintArtSubmission(assetDir, submissionPath) {
     } else {
       macroCrops.forEach((p, idx) => checkImage(p, `macro_crops[${idx}]`, { minW: 384, minH: 384 }));
     }
-    if (['G1', 'G2', 'G3'].includes(gate)) {
-      if (!submission.wireframe_sheet) errors.push(`3D ${gate} submission requires wireframe_sheet (height >= 960px).`);
+    if (['G1', 'G2', 'G3'].includes(effectiveGate)) {
+      if (!submission.wireframe_sheet) errors.push(`3D ${effectiveGate} submission requires wireframe_sheet (height >= 960px).`);
       else checkImage(submission.wireframe_sheet, 'wireframe_sheet', { minH: 960 });
 
-      if (!submission.matcap_orientation_sheet) errors.push(`3D ${gate} submission requires matcap_orientation_sheet (height >= 960px).`);
+      if (!submission.matcap_orientation_sheet) errors.push(`3D ${effectiveGate} submission requires matcap_orientation_sheet (height >= 960px).`);
       else checkImage(submission.matcap_orientation_sheet, 'matcap_orientation_sheet', { minH: 960 });
     }
-    if (gate === 'G1' || gate === 'G3') {
-      if (!submission.flat_id_alpha) errors.push(`3D ${gate} submission requires flat_id_alpha PNG with alpha===0 ratio >= 0.05.`);
+    if (effectiveGate === 'G1' || effectiveGate === 'G3') {
+      if (!submission.flat_id_alpha) errors.push(`3D ${effectiveGate} submission requires flat_id_alpha PNG with alpha===0 ratio >= 0.05.`);
       else checkImage(submission.flat_id_alpha, 'flat_id_alpha', { requirePngAlphaRatio: true });
     } else if (submission.flat_id_alpha) {
       checkImage(submission.flat_id_alpha, 'flat_id_alpha', { requirePngAlphaRatio: true });
     }
-    if (gate === 'G2' || gate === 'G3') {
-      if (!submission.uv_checker_sheet) errors.push(`3D ${gate} submission requires uv_checker_sheet (height >= 960px).`);
+    if (effectiveGate === 'G2' || effectiveGate === 'G3') {
+      if (!submission.uv_checker_sheet) errors.push(`3D ${effectiveGate} submission requires uv_checker_sheet (height >= 960px).`);
       else checkImage(submission.uv_checker_sheet, 'uv_checker_sheet', { minH: 960 });
     } else if (submission.uv_checker_sheet) {
       checkImage(submission.uv_checker_sheet, 'uv_checker_sheet', { minH: 960 });
@@ -489,10 +495,64 @@ export function lintArtSubmission(assetDir, submissionPath) {
     }
   }
 
+  if (Array.isArray(submission.paired_views)) {
+    submission.paired_views.forEach((entry, idx) => {
+      if (!entry || typeof entry !== 'object') {
+        errors.push(`paired_views[${idx}] must be an object.`);
+        return;
+      }
+      if (entry.unpaired_holdout === true) return;
+      const viewName = String(entry.view || `view_${idx}`);
+      for (const field of ['ref_mask_png', 'render_mask_png']) {
+        const rawRel = String(entry[field] || '').trim();
+        if (!rawRel) {
+          errors.push(`paired_views[${idx}] (${viewName}) missing ${field}.`);
+          continue;
+        }
+        const abs = resolveMaybeRelative(resolvedDir, rawRel);
+        if (!abs || !fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+          errors.push(`paired_views[${idx}] (${viewName}) ${field} file missing: ${rawRel}`);
+          continue;
+        }
+        try {
+          decodePngRgba(fs.readFileSync(abs));
+        } catch (err) {
+          errors.push(`paired_views[${idx}] (${viewName}) ${field} invalid PNG (${rawRel}): ${err.message}`);
+        }
+      }
+    });
+  }
+
+  if (Array.isArray(submission.color_swatches)) {
+    const defaultSwatchRel = mode === '2d' ? submission.target_path : submission.visual_sheets?.[0];
+    submission.color_swatches.forEach((sw, idx) => {
+      if (!sw || typeof sw !== 'object') {
+        errors.push(`color_swatches[${idx}] must be an object.`);
+        return;
+      }
+      const swLabel = sw.label || sw.name || `swatch_${idx}`;
+      const imgRel = String(sw.image || sw.image_path || defaultSwatchRel || '').trim();
+      if (!imgRel) {
+        errors.push(`color_swatches[${idx}] (${swLabel}) missing image/image_path.`);
+        return;
+      }
+      const abs = resolveMaybeRelative(resolvedDir, imgRel);
+      if (!abs || !fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+        errors.push(`color_swatches[${idx}] (${swLabel}) image file missing: ${imgRel}`);
+        return;
+      }
+      try {
+        decodePngRgba(fs.readFileSync(abs));
+      } catch (err) {
+        errors.push(`color_swatches[${idx}] (${swLabel}) image invalid PNG (${imgRel}): ${err.message}`);
+      }
+    });
+  }
+
   return {
     ok: errors.length === 0,
     mode,
-    gate,
+    gate: effectiveGate,
     submissionPath: absSub,
     targetPath,
     targetSha256: actualSha,
@@ -1066,7 +1126,7 @@ function analyzeGlbForensics(bytes, { surfaceClass, allowOpenBoundary, checkUv, 
   let creasedMaskedEdges = 0;
   const creaseThresh = surfaceClass === 'organic_subd' ? 45 : 95;
   const foldCandidates = [];
-  const triSigns = tris.map(() => ({ pos: 0, neg: 0, maxSpread: 0 }));
+  const triQualifyingEdges = tris.map(() => []);
 
   for (const arr of edges.values()) {
     if (arr.length === 1) { boundaryEdges++; continue; }
@@ -1097,15 +1157,10 @@ function analyzeGlbForensics(bytes, { surfaceClass, allowOpenBoundary, checkUv, 
     }
     if (ang > 172) foldsGt172++;
     if (ang >= 8 && ang <= 75) {
-      if (sign > 0) {
-        triSigns[a.tIdx].pos++;
-        triSigns[b.tIdx].pos++;
-      } else {
-        triSigns[a.tIdx].neg++;
-        triSigns[b.tIdx].neg++;
-      }
-      if (ang > triSigns[a.tIdx].maxSpread) triSigns[a.tIdx].maxSpread = ang;
-      if (ang > triSigns[b.tIdx].maxSpread) triSigns[b.tIdx].maxSpread = ang;
+      const eLen = Math.hypot(ev[0], ev[1], ev[2]) || 1;
+      const entry = { sign, ex: ev[0] / eLen, ey: ev[1] / eLen, ez: ev[2] / eLen, ang };
+      triQualifyingEdges[a.tIdx].push(entry);
+      triQualifyingEdges[b.tIdx].push(entry);
     }
 
     if (hasAnyNormals && ang > creaseThresh && a.nu >= 0 && a.nv >= 0 && b.nu >= 0 && b.nv >= 0) {
@@ -1117,14 +1172,32 @@ function analyzeGlbForensics(bytes, { surfaceClass, allowOpenBoundary, checkUv, 
     }
   }
 
+  // Flag sawtooth oscillation only across roughly parallel opposite-sign edges to avoid smooth-saddle false positives.
   let oscillatingTris = 0;
   const oscCandidates = [];
-  for (let i = 0; i < triSigns.length; i++) {
-    const s = triSigns[i];
-    if (s.pos > 0 && s.neg > 0) {
+  for (let i = 0; i < triQualifyingEdges.length; i++) {
+    const qEdges = triQualifyingEdges[i];
+    if (qEdges.length < 2) continue;
+    let maxParallelSpread = 0;
+    for (let p = 0; p < qEdges.length; p++) {
+      if (qEdges[p].sign <= 0) continue;
+      for (let n = 0; n < qEdges.length; n++) {
+        if (qEdges[n].sign >= 0) continue;
+        const dot = Math.abs(
+          qEdges[p].ex * qEdges[n].ex +
+          qEdges[p].ey * qEdges[n].ey +
+          qEdges[p].ez * qEdges[n].ez
+        );
+        if (dot > 0.65) {
+          const spread = Math.max(qEdges[p].ang, qEdges[n].ang);
+          if (spread > maxParallelSpread) maxParallelSpread = spread;
+        }
+      }
+    }
+    if (maxParallelSpread > 0) {
       oscillatingTris++;
       oscCandidates.push({
-        spreadDeg: Number(s.maxSpread.toFixed(2)),
+        spreadDeg: Number(maxParallelSpread.toFixed(2)),
         pointMm: tris[i].centroid.map(v => Number(v.toFixed(2)))
       });
     }
@@ -1202,7 +1275,7 @@ function writePrimaryQcImage(assetDir, submission, outStem) {
 // Execute objective Track A (Visual/Pixel) and Track B (3D Geometry/Normal/UV) measurement.
 export function measureArtTarget(assetDir, submissionPath, opts = {}) {
   const resolvedDir = path.resolve(assetDir);
-  const lint = lintArtSubmission(resolvedDir, submissionPath);
+  const lint = lintArtSubmission(resolvedDir, submissionPath, opts);
   const submission = lint.submission || {};
   const mode = lint.mode === '2d' ? '2d' : '3d';
   const gate = lint.gate || 'G1';
@@ -1230,13 +1303,21 @@ export function measureArtTarget(assetDir, submissionPath, opts = {}) {
       }
       const refPath = resolveMaybeRelative(resolvedDir, entry.ref_mask_png);
       const renPath = resolveMaybeRelative(resolvedDir, entry.render_mask_png);
-      if (!fs.existsSync(refPath) || !fs.existsSync(renPath)) {
+      if (!refPath || !renPath || !fs.existsSync(refPath) || !fs.existsSync(renPath)) {
         pairedViews.push({ view: viewName, status: 'NOT_ASSESSED', iou: null, reason: 'missing_mask_png' });
         notAssessedViews.push(viewName);
         continue;
       }
-      const refPng = decodePngRgba(fs.readFileSync(refPath));
-      const renPng = decodePngRgba(fs.readFileSync(renPath));
+      let refPng;
+      let renPng;
+      try {
+        refPng = decodePngRgba(fs.readFileSync(refPath));
+        renPng = decodePngRgba(fs.readFileSync(renPath));
+      } catch {
+        pairedViews.push({ view: viewName, status: 'NOT_ASSESSED', iou: null, reason: 'invalid_mask_png' });
+        notAssessedViews.push(viewName);
+        continue;
+      }
       const ratioRef = refPng.width / refPng.height;
       const ratioRen = renPng.width / renPng.height;
       const aspectDelta = Math.abs(ratioRef - ratioRen) / Math.max(ratioRef, ratioRen);
@@ -1335,10 +1416,16 @@ export function measureArtTarget(assetDir, submissionPath, opts = {}) {
       return pngCache.get(abs);
     };
     for (const sw of submission.color_swatches) {
+      if (!sw || typeof sw !== 'object') continue;
       const imgRel = sw.image || sw.image_path || (mode === '2d' ? submission.target_path : submission.visual_sheets?.[0]);
       if (!imgRel) continue;
       const swLabel = sw.label || sw.name || 'swatch';
-      const png = loadPng(imgRel);
+      let png;
+      try {
+        png = loadPng(imgRel);
+      } catch {
+        continue;
+      }
       const { x0, y0, x1, y1 } = parseRoi(sw.roi, png.width, png.height);
       let rSum = 0, gSum = 0, bSum = 0, count = 0;
       let rAll = 0, gAll = 0, bAll = 0, allCount = 0;
@@ -1656,8 +1743,15 @@ function validateRubricTrack(trackObj, label, keySets) {
   if (Array.isArray(sub) && sub.length === 3) {
     vals = sub.map(Number);
   } else if (sub && typeof sub === 'object') {
-    const matchedKeys = keySets.find(keys => keys.every(k => sub[k] !== undefined));
-    vals = matchedKeys ? matchedKeys.map(k => Number(sub[k])) : Object.values(sub).map(Number);
+    const subKeys = Object.keys(sub);
+    const matchedKeys = keySets.find(
+      keys => subKeys.length === keys.length && keys.every(k => Object.prototype.hasOwnProperty.call(sub, k))
+    );
+    if (!matchedKeys) {
+      errors.push(`${label}.subscores object keys [${subKeys.join(', ')}] do not match any allowed rubric key set.`);
+      return { rubricPct, errors };
+    }
+    vals = matchedKeys.map(k => Number(sub[k]));
   }
   if (!vals || vals.length !== 3 || vals.some(v => !Number.isFinite(v))) {
     errors.push(`${label}.subscores must provide 3 numeric subscores summing to 100 max (35/35/30).`);
@@ -1679,9 +1773,9 @@ function validateRubricTrack(trackObj, label, keySets) {
 }
 
 // Verify independent art-qa report against live dual-track measurements and >= 95% no-averaging gates.
-export function verifyArtQaReport(assetDir, submissionPath, qaReportPath, measurement = null) {
+export function verifyArtQaReport(assetDir, submissionPath, qaReportPath, measurement = null, opts = {}) {
   const resolvedDir = path.resolve(assetDir);
-  const measured = measurement || measureArtTarget(resolvedDir, submissionPath);
+  const measured = measurement || measureArtTarget(resolvedDir, submissionPath, opts);
   const errors = [];
   const warnings = [...(measured.lint?.warnings || [])];
 
@@ -1709,6 +1803,16 @@ export function verifyArtQaReport(assetDir, submissionPath, qaReportPath, measur
       warnings,
       measurement: measured
     };
+  }
+
+  const expectedGate = opts?.expectedGate ? String(opts.expectedGate).trim().toUpperCase() : '';
+  if (expectedGate && qa.gate !== undefined && String(qa.gate || '').trim().toUpperCase() !== expectedGate) {
+    errors.push(`QA_GATE_MISMATCH: qa.gate '${qa.gate || 'missing'}' !== expected '${expectedGate}'.`);
+  }
+
+  const qaVerdictStr = String(qa.verdict ?? '').trim().toUpperCase();
+  if (qaVerdictStr !== 'PASS') {
+    errors.push(`QA_VERDICT_NOT_PASS: qa.verdict is '${qa.verdict || 'missing'}', expected 'PASS'.`);
   }
 
   const qaSha = String(qa.target_sha256 || '').trim().toLowerCase();
@@ -1798,6 +1902,7 @@ if (isDirectRun) {
     options: {
       'asset-dir': { type: 'string' },
       submission: { type: 'string' },
+      gate: { type: 'string' },
       'qa-report': { type: 'string' },
       'qa-json': { type: 'string' },
       'qc-md': { type: 'string' },
@@ -1822,18 +1927,19 @@ if (isDirectRun) {
     process.exit(2);
   }
 
+  const expectedGate = values.gate ? String(values.gate).trim().toUpperCase() : '';
   let result;
   if (sub === 'lint-submission') {
-    result = lintArtSubmission(values['asset-dir'], values.submission);
+    result = lintArtSubmission(values['asset-dir'], values.submission, { expectedGate });
   } else if (sub === 'measure') {
-    result = measureArtTarget(values['asset-dir'], values.submission, { outStem: values['out-stem'] || '' });
+    result = measureArtTarget(values['asset-dir'], values.submission, { outStem: values['out-stem'] || '', expectedGate });
   } else {
     const qaPath = values['qa-json'] || values['qa-report'];
     if (!qaPath) {
       process.stderr.write('ERROR: verify-report requires --qa-json (or --qa-report) <qa.json>.\n');
       process.exit(2);
     }
-    result = verifyArtQaReport(values['asset-dir'], values.submission, qaPath);
+    result = verifyArtQaReport(values['asset-dir'], values.submission, qaPath, null, { expectedGate });
     if (values['qc-md']) {
       const qcAbs = resolveMaybeRelative(path.resolve(values['asset-dir']), values['qc-md']);
       const qcResult = validateQcPair(qcAbs);
@@ -1841,6 +1947,19 @@ if (isDirectRun) {
       if (!qcResult.ok) {
         result.ok = false;
         result.errors = [...(result.errors || []), ...qcResult.errors];
+      } else if (qcResult.verdict !== 'PASS') {
+        result.ok = false;
+        result.errors = [
+          ...(result.errors || []),
+          `QC_VERDICT_NOT_PASS: qc markdown verdict is '${qcResult.verdict || 'missing'}', expected 'PASS'.`
+        ];
+      }
+      if (!qcResult.hasMatchScoreLine) {
+        result.ok = false;
+        result.errors = [
+          ...(result.errors || []),
+          "QC markdown missing Track match score line ('- Điểm khớp: Track A ...% | Track B ...%')."
+        ];
       }
     }
   }

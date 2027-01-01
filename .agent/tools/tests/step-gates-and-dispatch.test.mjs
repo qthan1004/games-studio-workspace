@@ -384,12 +384,16 @@ function prepareDualTrackBundle({
   const qaJsonPath = path.join(qcDir, `${stem}.qa.json`);
   const qaPayload = verdict === 'PASS'
     ? {
+        verdict: 'PASS',
+        gate,
         target_sha256: targetSha,
         track_a: { rubric_pct: 97, subscores: { silhouette_proportion: 34, macro_detail_apertures: 34, color_shading: 29 } },
         track_b: { rubric_pct: 97, subscores: { wireframe_edge_loop: 34, specular_surface_continuity: 34, orientation_uv_socket: 29 } },
         hard_vetoes: []
       }
     : {
+        verdict: verdict === 'FAIL' ? 'FAIL' : 'NEEDS_REVISION',
+        gate,
         target_sha256: targetSha,
         track_a: { rubric_pct: 85, subscores: { silhouette_proportion: 30, macro_detail_apertures: 30, color_shading: 25 } },
         track_b: { rubric_pct: 80, subscores: { wireframe_edge_loop: 28, specular_surface_continuity: 27, orientation_uv_socket: 25 } },

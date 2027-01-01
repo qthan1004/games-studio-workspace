@@ -584,9 +584,14 @@ function validateDualTrackQaGate({ workspace, assetDir, gate, effectiveTargetSha
   let qaConversationId = '';
   let qaVerdict = null;
   let sessionViolation = false;
+  const expectedGate = String(gate || '').trim().toUpperCase();
 
   if (!qcResult?.mdPath) {
     return { errors, qaJsonPath, qaConversationId, qaVerdict, sessionViolation };
+  }
+
+  if (!qcResult.hasMatchScoreLine) {
+    errors.push("QC markdown missing Track match score line ('- Điểm khớp: Track A ...% | Track B ...%').");
   }
 
   qaJsonPath = `${qcResult.mdPath.slice(0, -3)}.qa.json`;
@@ -599,6 +604,10 @@ function validateDualTrackQaGate({ workspace, assetDir, gate, effectiveTargetSha
     } catch (err) {
       errors.push(`Invalid QA report JSON (${path.basename(qaJsonPath)}): ${err.message}`);
     }
+  }
+
+  if (qaData && qaData.gate !== undefined && String(qaData.gate || '').trim().toUpperCase() !== expectedGate) {
+    errors.push(`QA_GATE_MISMATCH: qa.gate '${qaData.gate || 'missing'}' !== expected '${expectedGate}'.`);
   }
 
   const fileProvQa = readJsonSafe(getQaFileProvenancePath(workspace, qaJsonPath));
@@ -617,14 +626,22 @@ function validateDualTrackQaGate({ workspace, assetDir, gate, effectiveTargetSha
         errors.push(`SELF_JUDGING_DETECTED: art-qa conversationId '${qaConversationId}' matches asset author conversationId.`);
       }
       const sessionProv = readJsonSafe(getQaSessionProvenancePath(workspace, qaConversationId));
-      if (sessionProv?.targetSha256 && effectiveTargetSha256 && sessionProv.targetSha256 !== effectiveTargetSha256) {
+      const targetMismatch = Boolean(sessionProv?.targetSha256 && effectiveTargetSha256 && sessionProv.targetSha256 !== effectiveTargetSha256);
+      const gateMismatch = Boolean(sessionProv?.gate && expectedGate && String(sessionProv.gate).trim().toUpperCase() !== expectedGate);
+      if (targetMismatch || gateMismatch) {
         sessionViolation = true;
-        errors.push(`FRESH_SESSION_VIOLATION: qaConversationId '${qaConversationId}' already judged target '${sessionProv.targetSha256}', cannot judge '${effectiveTargetSha256}'.`);
+        errors.push(`FRESH_SESSION_VIOLATION: qaConversationId '${qaConversationId}' already judged (${sessionProv.gate || 'unknown'}, '${sessionProv.targetSha256 || 'unknown'}'), cannot judge (${expectedGate}, '${effectiveTargetSha256 || 'unknown'}').`);
       }
     }
   }
 
   if (qcResult.verdict && qcResult.verdict !== 'PASS') {
+    if (submissionPath) {
+      const subDoc = readJsonSafe(submissionPath);
+      if (subDoc && String(subDoc.gate || '').trim().toUpperCase() !== expectedGate) {
+        errors.push(`SUBMISSION_GATE_MISMATCH (submission.gate='${subDoc.gate || 'missing'}' !== expected '${expectedGate}').`);
+      }
+    }
     if (!qcResult.hasFaultTraceLine) {
       errors.push("Non-PASS QC markdown requires '- Trace gốc lỗi:' line.");
     }
@@ -645,7 +662,11 @@ function validateDualTrackQaGate({ workspace, assetDir, gate, effectiveTargetSha
       }
     }
   } else if (qcResult.verdict === 'PASS' && submissionPath && qaData) {
-    const measured = measureArtTarget(assetDir, submissionPath, { allowOpenBoundary });
+    const measured = measureArtTarget(assetDir, submissionPath, {
+      allowOpenBoundary,
+      expectedGate,
+      forceUvScan: expectedGate === 'G2' || expectedGate === 'G3'
+    });
     qaVerdict = verifyArtQaReport(assetDir, submissionPath, qaJsonPath, measured);
     if (effectiveTargetSha256 && qaVerdict.target_sha256 && qaVerdict.target_sha256 !== effectiveTargetSha256) {
       errors.push(`TARGET_SHA256_MISMATCH: submission target '${qaVerdict.target_sha256}' differs from gate target '${effectiveTargetSha256}'.`);
@@ -656,6 +677,11 @@ function validateDualTrackQaGate({ workspace, assetDir, gate, effectiveTargetSha
     }
     if (!qaVerdict.ok) {
       errors.push(...qaVerdict.errors);
+    }
+  } else if (submissionPath) {
+    const subDoc = readJsonSafe(submissionPath);
+    if (subDoc && String(subDoc.gate || '').trim().toUpperCase() !== expectedGate) {
+      errors.push(`SUBMISSION_GATE_MISMATCH (submission.gate='${subDoc.gate || 'missing'}' !== expected '${expectedGate}').`);
     }
   }
 

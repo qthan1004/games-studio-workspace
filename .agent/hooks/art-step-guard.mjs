@@ -19,6 +19,7 @@ const GATE_SCRIPT_RE = /(?:^|\/)\.agent\/tools\/(?:step-gate|dept-gate|check-mod
 const QC_EVIDENCE_ARTIFACT_RE = /(^|\/)qc_evidence\/[^/]+\.(?:md|qa\.json)$/i;
 const QC_EVIDENCE_DIR_RE = /(?:^|\/)qc_evidence(?:\/|$)/i;
 const QC_EVIDENCE_SHELL_RE = /(?:^|[\\/\s"'`(=])qc_evidence(?:[\\/\s"'`)]|$)/i;
+const ART_AUDIO_RESTRICTED_SHELL_RE = /(?:^|[\\/\s"'`(=])(?:step-gate\.mjs|art-qa-measure\.mjs\b.*--out-stem|\.agent-runs[\\/](?:art-qa-provenance|step-gates)|qc_evidence)(?:[\\/\s"'`)=,]|$)/i;
 const KNOWN_ROLES = new Set([
   'producer', 'research', 'narrative', 'designer', 'balance',
   'level', 'art-audio', 'art-qa', 'architect', 'engineer', 'qa'
@@ -347,10 +348,22 @@ process.stdin.on('end', () => {
       }
       for (const seg of splitCommandSegments(cmdLine)) {
         if (isSafeReadOnlyCommand(seg)) continue;
+        const parsedSegGate = parseSafeGateToolCommand(seg);
+        if (parsedSegGate) {
+          const denyReason = evaluateGateToolForRole(parsedSegGate, activeRole);
+          if (denyReason) return respond({ decision: 'deny', reason: denyReason });
+          continue;
+        }
         if (activeRole === 'art-qa') {
           return respond({
             decision: 'deny',
             reason: 'Art Step Guard: ROLE: art-qa may only run read-only shell commands or art-qa-measure.mjs.'
+          });
+        }
+        if (activeRole === 'art-audio' && ART_AUDIO_RESTRICTED_SHELL_RE.test(seg)) {
+          return respond({
+            decision: 'deny',
+            reason: 'Art Step Guard: ROLE: art-audio cannot invoke restricted gate, provenance, or qc_evidence shell commands.'
           });
         }
         if (QC_EVIDENCE_SHELL_RE.test(seg)) {

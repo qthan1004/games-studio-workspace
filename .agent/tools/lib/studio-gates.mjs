@@ -182,10 +182,10 @@ export function resolveAssetDirFromPath(filePath) {
   const norm = path.resolve(String(filePath || '')).replace(/\\/g, '/');
   const srcMatch = norm.match(/^(.*\/assets_source\/[^/]+\/[^/]+)(?:\/|$)/i);
   if (srcMatch) return path.resolve(srcMatch[1]);
-  const labMatch = norm.match(/^(.*\/Artist-lab\/[^/]+)(?:\/|$)/i);
-  if (labMatch) return path.resolve(labMatch[1]);
   const subMatch = norm.match(/^(.*?)\/(?:2d|3d|proof|qc_evidence|parts|plates|reference_fit|assembled|showcase)(?:\/|$)/i);
   if (subMatch && subMatch[1]) return path.resolve(subMatch[1]);
+  const labMatch = norm.match(/^(.*\/Artist-lab\/[^/]+)(?:\/|$)/i);
+  if (labMatch) return path.resolve(labMatch[1]);
   return null;
 }
 

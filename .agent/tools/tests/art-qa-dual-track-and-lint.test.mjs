@@ -14,7 +14,12 @@ import {
   measureArtTarget,
   verifyArtQaReport
 } from '../art-qa-measure.mjs';
-import { getStepGateReceiptPath } from '../lib/studio-gates.mjs';
+import {
+  getAssetAuthorProvenancePath,
+  getQaFileProvenancePath,
+  getStepGateReceiptPath,
+  resolveAssetDirFromPath
+} from '../lib/studio-gates.mjs';
 
 const TOOLS_DIR = path.resolve(import.meta.dirname, '..');
 const HOOKS_DIR = path.resolve(TOOLS_DIR, '..', 'hooks');
@@ -572,6 +577,7 @@ test('verifyArtQaReport: zero cross-track averaging (99% + 91% -> FAIL), +5% inf
 
   // Cross-track zero averaging: 99% Track A + 91% Track B -> FAIL (avg would be 95%!).
   const qaNoAvg = writeQa('no_avg', {
+    verdict: 'PASS',
     target_sha256: targetSha,
     track_a: { rubric_pct: 99, subscores: [35, 34, 30] },
     track_b: { rubric_pct: 91, subscores: [32, 32, 27] },
@@ -583,6 +589,7 @@ test('verifyArtQaReport: zero cross-track averaging (99% + 91% -> FAIL), +5% inf
 
   // Subscore floor breach (30 < 31.5 even though sum is 95) & sum mismatch.
   const qaFloor = writeQa('floor', {
+    verdict: 'PASS',
     target_sha256: targetSha,
     track_a: { rubric_pct: 95, subscores: [30, 35, 30] },
     track_b: { rubric_pct: 98, subscores: [34, 34, 28] },
@@ -595,6 +602,7 @@ test('verifyArtQaReport: zero cross-track averaging (99% + 91% -> FAIL), +5% inf
 
   // Missing occlusions_explained fails.
   const qaNoOcc = writeQa('no_occ', {
+    verdict: 'PASS',
     target_sha256: targetSha,
     track_a: { rubric_pct: 97, subscores: [34, 34, 29] },
     track_b: { rubric_pct: 97, subscores: [34, 34, 29] }
@@ -607,6 +615,7 @@ test('verifyArtQaReport: zero cross-track averaging (99% + 91% -> FAIL), +5% inf
   const fakeMeasurement = measureArtTarget(dir, bundle.subPath);
   fakeMeasurement.trackB.scorePct = 88.0;
   const qaInflated = writeQa('inflated', {
+    verdict: 'PASS',
     target_sha256: targetSha,
     track_a: { rubric_pct: 97, subscores: [34, 34, 29] },
     track_b: { rubric_pct: 96, subscores: [34, 34, 28] },
@@ -618,6 +627,7 @@ test('verifyArtQaReport: zero cross-track averaging (99% + 91% -> FAIL), +5% inf
 
   // Clean report passes >= 95.0%.
   const qaClean = writeQa('clean', {
+    verdict: 'PASS',
     target_sha256: targetSha,
     track_a: { rubric_pct: 97, subscores: [34, 34, 29] },
     track_b: { rubric_pct: 96.5, subscores: [34, 33.5, 29] },
@@ -707,6 +717,7 @@ test('hooks & step-gate provenance: Author != Judge, SELF_JUDGING, FRESH_SESSION
   fs.writeFileSync(imgPath, makeFlatIdPng(64, 64));
   fs.writeFileSync(mdPath, '# QC\n- Kết luận: ĐÚNG\n- Điểm khớp: Track A 97% | Track B 97%\n- Vì sao đúng: Khối sạch.\n- Bước tiếp: CHỜ DUYỆT\n', 'utf8');
   fs.writeFileSync(qaPath, JSON.stringify({
+    verdict: 'PASS',
     target_sha256: sha256(fs.readFileSync(boxA)),
     track_a: { rubric_pct: 97, subscores: [34, 34, 29] },
     track_b: { rubric_pct: 97, subscores: [34, 34, 29] }
@@ -737,6 +748,7 @@ test('hooks & step-gate provenance: Author != Judge, SELF_JUDGING, FRESH_SESSION
   // Reusing conv-qa-1 on different boxB -> FRESH_SESSION_VIOLATION.
   const subB = createSubmissionBundle(assetDir, { gate: 'G1', targetPath: boxB });
   fs.writeFileSync(qaPath, JSON.stringify({
+    verdict: 'PASS',
     target_sha256: sha256(fs.readFileSync(boxB)),
     track_a: { rubric_pct: 97, subscores: [34, 34, 29] },
     track_b: { rubric_pct: 97, subscores: [34, 34, 29] }
@@ -953,6 +965,7 @@ test('Canary Defect Test: synthetic replica and live face_mask_shell.glb block f
   fs.writeFileSync(forgedPng, makeFlatIdPng(64, 64));
   fs.writeFileSync(forgedMd, '# QC Canary\n- Kết luận: ĐÚNG\n- Điểm khớp: Track A 98% | Track B 98%\n- Vì sao đúng: Tự nhận đẹp.\n- Bước tiếp: CHỜ DUYỆT\n', 'utf8');
   fs.writeFileSync(forgedQa, JSON.stringify({
+    verdict: 'PASS',
     target_sha256: sha256(fs.readFileSync(synthGlb)),
     track_a: { rubric_pct: 98, subscores: [34, 34, 30] },
     track_b: { rubric_pct: 98, subscores: [34, 34, 30] }
@@ -1001,6 +1014,7 @@ test('Canary Defect Test: synthetic replica and live face_mask_shell.glb block f
     });
     const liveQa = path.join(liveTempDir, 'forged_live.qa.json');
     fs.writeFileSync(liveQa, JSON.stringify({
+      verdict: 'PASS',
       target_sha256: sha256(fs.readFileSync(liveCopy)),
       track_a: { rubric_pct: 98, subscores: [34, 34, 30] },
       track_b: { rubric_pct: 98, subscores: [34, 34, 30] }
@@ -1162,6 +1176,7 @@ test('SSOT alignment: canonical W6a/W6b fields pass art-qa-measure CLI (--qa-jso
 
   const alias2dQaPath = path.join(assetDir, 'alias_2d.qa.json');
   fs.writeFileSync(alias2dQaPath, JSON.stringify({
+    verdict: 'PASS',
     target_sha256: boxSha,
     track_a_visual: { rubric_pct: 97, subscores: { silhouette_proportions: 34, macro_detail_cutouts: 34, color_shading_fidelity: 29 } },
     track_b_technical: { rubric_pct: 97, subscores: { layer_format_hygiene: 29, alpha_matte_cleanliness: 34, pixel_edge_integrity: 34 } },
@@ -1229,4 +1244,266 @@ test('SSOT alignment: canonical W6a/W6b fields pass art-qa-measure CLI (--qa-jso
   ], { env });
   assert.equal(sgRes.status, 1);
   assert.equal(JSON.parse(sgRes.stdout).errors.some(e => /fault_traces\[0\]/.test(e)), false);
+});
+
+// Build a smooth manifold 32x16 torus (1,024 tris) with analytic saddle curvature and non-overlapping UVs.
+function makeSmoothTorusGlb({ majorR = 0.05, minorR = 0.02, segU = 32, segV = 16 } = {}) {
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+  const stride = segV + 1;
+  for (let i = 0; i <= segU; i++) {
+    const u = (2 * Math.PI * (i % segU)) / segU;
+    const cu = Math.cos(u);
+    const su = Math.sin(u);
+    for (let j = 0; j <= segV; j++) {
+      const v = (2 * Math.PI * (j % segV)) / segV;
+      const cv = Math.cos(v);
+      const sv = Math.sin(v);
+      positions.push((majorR + minorR * cv) * cu, (majorR + minorR * cv) * su, minorR * sv);
+      uvs.push(0.02 + 0.96 * (i / segU), 0.02 + 0.96 * (j / segV));
+    }
+  }
+  for (let i = 0; i < segU; i++) {
+    for (let j = 0; j < segV; j++) {
+      const a = i * stride + j;
+      const b = (i + 1) * stride + j;
+      const c = (i + 1) * stride + (j + 1);
+      const d = i * stride + (j + 1);
+      indices.push(a, b, c, a, c, d);
+    }
+  }
+  return buildGlbFromArrays({ positions, indices, uvs });
+}
+
+test('Adversarial review regressions: F1 shell bypasses, F2 gate mismatch, F3 verdict/cross-gate session, F4 smooth torus, F5 score/session_id/assetDir, F6 lint/rubric keys', t => {
+  const ws = makeTempDir('gs-adv-reg-');
+  t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
+  const env = { STUDIO_WORKSPACE: ws };
+  const artGuard = path.join(HOOKS_DIR, 'art-step-guard.mjs');
+  const writeGuard = path.join(HOOKS_DIR, 'write-guard.mjs');
+  const artMeasure = path.join(TOOLS_DIR, 'art-qa-measure.mjs');
+  const stepGate = path.join(TOOLS_DIR, 'step-gate.mjs');
+
+  const runAg = (role, CommandLine) => JSON.parse(runNode(artGuard, [], {
+    env,
+    input: JSON.stringify({ cwd: ws, lastUserInput: role ? `ROLE: ${role}` : 'Producer chat', toolCall: { args: { CommandLine } } })
+  }).stdout);
+
+  // Chained, cd, redirection, and provenance shell bypasses blocked for art-audio and art-qa.
+  for (const blockedCmd of [
+    'git status; node .agent/tools/step-gate.mjs check --workflow modular-3d --gate G1 --asset-dir assets_source/weapons/s1 --piece a',
+    'echo hi && node .agent/tools/step-gate.mjs prune-qc --asset-dir assets_source/weapons/s1 --approved',
+    'echo hi || node .agent/tools/art-qa-measure.mjs measure --asset-dir assets_source/weapons/s1 --submission proof/sub.json --out-stem x',
+    'cd .agent/tools; node step-gate.mjs check --workflow modular-3d --gate G1 --asset-dir ../../assets_source/weapons/s1',
+    'node .agent/tools/step-gate.mjs check --workflow modular-3d --gate G1 --asset-dir assets_source/weapons/s1 > out.log',
+    'node .agent/tools/step-gate.mjs check --workflow modular-3d --gate G1 --asset-dir assets_source/weapons/s1 2>&1',
+    'node .agent/tools/art-qa-measure.mjs measure --asset-dir assets_source/weapons/s1 --submission proof/sub.json --out-stem=x > out.log',
+    'Remove-Item -Recurse .agent-runs/art-qa-provenance',
+    'node -e "fs.writeFileSync(\'.agent-runs/step-gates/x.json\', \'{}\')"'
+  ]) {
+    assert.equal(runAg('art-audio', blockedCmd).decision, 'deny', `Expected art-audio deny for: ${blockedCmd}`);
+  }
+  assert.equal(
+    runAg('art-audio', 'git status; node .agent/tools/step-gate.mjs check --workflow modular-3d --gate G0 --asset-dir assets_source/weapons/s1 --piece a').decision,
+    'allow'
+  );
+  assert.equal(
+    runAg('art-qa', 'git status; node .agent/tools/step-gate.mjs check --workflow modular-3d --gate G1 --asset-dir assets_source/weapons/s1').decision,
+    'deny'
+  );
+  assert.equal(
+    runAg('art-qa', 'cd .agent/tools; node step-gate.mjs status --asset-dir assets_source/weapons/s1').decision,
+    'deny'
+  );
+  assert.equal(
+    runAg('art-qa', 'git status; node .agent/tools/art-qa-measure.mjs measure --asset-dir assets_source/weapons/s1 --submission proof/sub.json --out-stem x').decision,
+    'allow'
+  );
+
+  // Smooth 32x16 manifold torus (1,024 tris) achieves 0 sawtooth false positives and Track B === 100%.
+  const torusDir = path.join(ws, 'assets_source', 'characters', 'smooth_torus');
+  fs.mkdirSync(path.join(torusDir, '2d', 'parts'), { recursive: true });
+  fs.mkdirSync(path.join(torusDir, 'proof'), { recursive: true });
+  const torusPath = path.join(torusDir, 'torus.glb');
+  fs.writeFileSync(torusPath, makeSmoothTorusGlb());
+  const torusBundle = createSubmissionBundle(torusDir, { gate: 'G2', workflow: 'character-fit', targetPath: torusPath });
+  const mTorus = measureArtTarget(torusDir, torusBundle.subPath, { expectedGate: 'G2' });
+  assert.equal(mTorus.ok, true, JSON.stringify({ lint: mTorus.lint.errors, b: mTorus.trackB.vetoes }));
+  assert.equal(mTorus.trackB.surfaceClass, 'organic_subd');
+  assert.equal(mTorus.trackB.topology.totalTris, 1024);
+  assert.equal(mTorus.trackB.topology.oscillatingTris, 0);
+  assert.equal(mTorus.trackB.topology.oscillationRatio, 0);
+  assert.equal(mTorus.trackB.scorePct, 100);
+
+  // Untrusted submission.gate='G1' rejected on --gate G2 (plus UV overlap scan enforced) and qa.gate mismatch rejected.
+  const assetDir = path.join(ws, 'assets_source', 'weapons', 'gate_guard_box');
+  fs.mkdirSync(path.join(assetDir, '2d', 'parts'), { recursive: true });
+  fs.mkdirSync(path.join(assetDir, 'proof'), { recursive: true });
+  fs.mkdirSync(path.join(assetDir, 'qc_evidence'), { recursive: true });
+  fs.writeFileSync(path.join(assetDir, '2d', 'parts', 'mask.png'), makeFlatIdPng(64, 64));
+  const p1 = path.join(assetDir, 'proof', 'gp1.jpg');
+  const p2 = path.join(assetDir, 'proof', 'gp2.jpg');
+  fs.writeFileSync(p1, makeJpeg(64, 64));
+  fs.writeFileSync(p2, makeJpeg(65, 64));
+  const cleanBox = path.join(assetDir, 'clean_box.glb');
+  const overlapBox = path.join(assetDir, 'overlap_box.glb');
+  fs.writeFileSync(cleanBox, makeCleanBoxGlb());
+  fs.writeFileSync(overlapBox, makeCleanBoxGlb({ overlapUvs: true }));
+
+  const forgedG1SubForG2 = createSubmissionBundle(assetDir, { gate: 'G1', targetPath: overlapBox });
+  const mGateMismatch = measureArtTarget(assetDir, forgedG1SubForG2.subPath, { expectedGate: 'G2' });
+  assert.equal(mGateMismatch.lint.ok, false);
+  assert.ok(mGateMismatch.lint.errors.some(e => /SUBMISSION_GATE_MISMATCH/.test(e)));
+  assert.ok(mGateMismatch.lint.errors.some(e => /uv_checker_sheet/.test(e)));
+  assert.ok(mGateMismatch.trackB.vetoes.some(v => /UV_OVERLAP_DETECTED/.test(v)));
+
+  const stampWg = (role, filePath, sessionField) => {
+    const res = runNode(writeGuard, [], {
+      env,
+      input: JSON.stringify({ cwd: ws, ...sessionField, lastUserInput: `ROLE: ${role}`, toolCall: { args: { Path: filePath } } })
+    });
+    assert.equal(JSON.parse(res.stdout).decision, 'allow');
+  };
+
+  // Claude Code session_id provenance works for both art-audio and art-qa, and depth-2 Artist-lab path resolves accurately.
+  const nestedLabGlb = path.join(ws, 'Artist-lab', 'MyLab', 'my_asset', '3d', 'parts', 'x.glb');
+  assert.equal(resolveAssetDirFromPath(nestedLabGlb), path.resolve(ws, 'Artist-lab', 'MyLab', 'my_asset'));
+  assert.equal(resolveAssetDirFromPath(path.join(ws, 'Artist-lab', 'flat_lab', 'ribbon.glb')), path.resolve(ws, 'Artist-lab', 'flat_lab'));
+  stampWg('art-audio', nestedLabGlb, { session_id: 'claude-author-sess' });
+  const authorProv = JSON.parse(fs.readFileSync(getAssetAuthorProvenancePath(ws, path.join(ws, 'Artist-lab', 'MyLab', 'my_asset')), 'utf8'));
+  assert.equal(authorProv.conversationId, 'claude-author-sess');
+
+  assert.equal(runNode(stepGate, ['check', '--workflow', 'modular-3d', '--gate', 'G0', '--asset-dir', assetDir, '--piece', 'mask', '--json'], { env }).status, 0);
+  const subG1 = createSubmissionBundle(assetDir, { gate: 'G1', targetPath: cleanBox });
+  const mdPath = path.join(assetDir, 'qc_evidence', 'mask_g1.md');
+  const qaPath = path.join(assetDir, 'qc_evidence', 'mask_g1.qa.json');
+  fs.writeFileSync(path.join(assetDir, 'qc_evidence', 'mask_g1.png'), makeFlatIdPng(64, 64));
+
+  const boxSha = sha256(fs.readFileSync(cleanBox));
+  const writeValidMd = (withScoreLine = true, verdictLine = '- Kết luận: ĐÚNG') => {
+    const lines = [
+      '# QC Gate',
+      verdictLine,
+      ...(withScoreLine ? ['- Điểm khớp: Track A 97% | Track B 97%'] : []),
+      '- Vì sao / Lý do: Khối sạch đúng tỷ lệ.',
+      ...(verdictLine.includes('SAI') ? ['- Trace gốc lỗi: CAGE_TOPOLOGY — test'] : []),
+      '- Bước tiếp: CHỜ DUYỆT',
+      '- Ghi chú: Đã soi ảnh đa góc.'
+    ];
+    fs.writeFileSync(mdPath, lines.join('\n') + '\n', 'utf8');
+  };
+
+  // Missing '- Điểm khớp:' line rejected by step-gate.mjs.
+  writeValidMd(false);
+  fs.writeFileSync(qaPath, JSON.stringify({
+    gate: 'G1',
+    verdict: 'PASS',
+    target_sha256: boxSha,
+    track_a_visual: { rubric_pct: 97, subscores: { silhouette_proportions: 34, macro_detail_cutouts: 34, color_shading_fidelity: 29 } },
+    track_b_technical: { rubric_pct: 97, subscores: { wireframe_edge_flow: 34, curvature_matcap_rims: 34, normals_uv_socket_hygiene: 29 } }
+  }), 'utf8');
+  stampWg('art-qa', mdPath, { session_id: 'claude-qa-g1' });
+  stampWg('art-qa', qaPath, { session_id: 'claude-qa-g1' });
+  assert.equal(JSON.parse(fs.readFileSync(getQaFileProvenancePath(ws, qaPath), 'utf8')).conversationId, 'claude-qa-g1');
+  let sgRes = runNode(stepGate, [
+    'check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', assetDir, '--piece', 'mask',
+    '--target', cleanBox, '--proof', `${p1},${p2}`, '--submission', subG1.subPath, '--json'
+  ], { env });
+  assert.equal(sgRes.status, 1);
+  assert.ok(JSON.parse(sgRes.stdout).errors.some(e => /Điểm khớp/.test(e)));
+
+  // Restore '- Điểm khớp:' -> G1 PASS under claude-qa-g1.
+  writeValidMd(true);
+  stampWg('art-qa', mdPath, { session_id: 'claude-qa-g1' });
+  stampWg('art-qa', qaPath, { session_id: 'claude-qa-g1' });
+  sgRes = runNode(stepGate, [
+    'check', '--workflow', 'modular-3d', '--gate', 'G1', '--asset-dir', assetDir, '--piece', 'mask',
+    '--target', cleanBox, '--proof', `${p1},${p2}`, '--submission', subG1.subPath, '--json'
+  ], { env });
+  assert.equal(sgRes.status, 0, sgRes.stdout);
+
+  // Passing G1 submission and G1 qa.json on --gate G2 fails with SUBMISSION_GATE_MISMATCH, QA_GATE_MISMATCH, and cross-gate FRESH_SESSION_VIOLATION.
+  sgRes = runNode(stepGate, [
+    'check', '--workflow', 'modular-3d', '--gate', 'G2', '--asset-dir', assetDir, '--piece', 'mask',
+    '--target', cleanBox, '--proof', `${p1},${p2}`, '--submission', subG1.subPath, '--json'
+  ], { env });
+  assert.equal(sgRes.status, 1);
+  const g2BadErrs = JSON.parse(sgRes.stdout).errors;
+  assert.ok(g2BadErrs.some(e => /SUBMISSION_GATE_MISMATCH/.test(e)));
+  assert.ok(g2BadErrs.some(e => /QA_GATE_MISMATCH/.test(e)));
+  assert.ok(g2BadErrs.some(e => /FRESH_SESSION_VIOLATION/.test(e)));
+
+  // Proper G2 submission + G2 qa.json + fresh claude-qa-g2 passes G2.
+  const subG2 = createSubmissionBundle(assetDir, { gate: 'G2', targetPath: cleanBox });
+  fs.writeFileSync(qaPath, JSON.stringify({
+    gate: 'G2',
+    verdict: 'PASS',
+    target_sha256: boxSha,
+    track_a_visual: { rubric_pct: 97, subscores: { silhouette_proportions: 34, macro_detail_cutouts: 34, color_shading_fidelity: 29 } },
+    track_b_technical: { rubric_pct: 97, subscores: { wireframe_edge_flow: 34, curvature_matcap_rims: 34, normals_uv_socket_hygiene: 29 } }
+  }), 'utf8');
+  stampWg('art-qa', mdPath, { session_id: 'claude-qa-g2' });
+  stampWg('art-qa', qaPath, { session_id: 'claude-qa-g2' });
+  sgRes = runNode(stepGate, [
+    'check', '--workflow', 'modular-3d', '--gate', 'G2', '--asset-dir', assetDir, '--piece', 'mask',
+    '--target', cleanBox, '--proof', `${p1},${p2}`, '--submission', subG2.subPath, '--json'
+  ], { env });
+  assert.equal(sgRes.status, 0, sgRes.stdout);
+
+  // Verdict mismatch checks: qa.verdict='FAIL' rejected, CLI --qc-md SAI + qa PASS rejected, and bogus subscore keys rejected.
+  const qaFailVerdict = path.join(assetDir, 'fail_verdict.qa.json');
+  fs.writeFileSync(qaFailVerdict, JSON.stringify({
+    verdict: 'FAIL',
+    target_sha256: boxSha,
+    track_a_visual: { rubric_pct: 98, subscores: { silhouette_proportions: 34, macro_detail_cutouts: 34, color_shading_fidelity: 30 } },
+    track_b_technical: { rubric_pct: 98, subscores: { wireframe_edge_flow: 34, curvature_matcap_rims: 34, normals_uv_socket_hygiene: 30 } }
+  }), 'utf8');
+  const rFailVerdict = verifyArtQaReport(assetDir, subG1.subPath, qaFailVerdict);
+  assert.equal(rFailVerdict.ok, false);
+  assert.ok(rFailVerdict.errors.some(e => /QA_VERDICT_NOT_PASS/.test(e)));
+
+  writeValidMd(true, '- Kết luận: SAI');
+  let cliRes = runNode(artMeasure, [
+    'verify-report', '--asset-dir', assetDir, '--submission', subG2.subPath,
+    '--qa-json', qaPath, '--qc-md', mdPath, '--json'
+  ], { env });
+  assert.equal(cliRes.status, 1);
+  assert.ok(JSON.parse(cliRes.stdout).errors.some(e => /QC_VERDICT_NOT_PASS/.test(e)));
+
+  writeValidMd(true, '- Kết luận: ĐÚNG');
+  cliRes = runNode(artMeasure, [
+    'verify-report', '--asset-dir', assetDir, '--submission', subG1.subPath,
+    '--qa-json', qaFailVerdict, '--qc-md', mdPath, '--json'
+  ], { env });
+  assert.equal(cliRes.status, 1);
+  assert.ok(JSON.parse(cliRes.stdout).errors.some(e => /QA_VERDICT_NOT_PASS/.test(e)));
+
+  const qaBogusKeys = path.join(assetDir, 'bogus_keys.qa.json');
+  fs.writeFileSync(qaBogusKeys, JSON.stringify({
+    verdict: 'PASS',
+    target_sha256: boxSha,
+    track_a_visual: { rubric_pct: 97, subscores: { foo: 34, bar: 34, baz: 29 } },
+    track_b_technical: { rubric_pct: 97, subscores: { wireframe_edge_flow: 34, curvature_matcap_rims: 34, normals_uv_socket_hygiene: 29, extra: 0 } }
+  }), 'utf8');
+  const rBogus = verifyArtQaReport(assetDir, subG1.subPath, qaBogusKeys);
+  assert.equal(rBogus.ok, false);
+  assert.ok(rBogus.errors.some(e => /track_a_visual\.subscores object keys/.test(e)));
+  assert.ok(rBogus.errors.some(e => /track_b_technical\.subscores object keys/.test(e)));
+
+  // Missing non-holdout paired_views masks and missing color_swatches PNG report clean lint errors without ENOENT crash.
+  const missingRefSub = createSubmissionBundle(assetDir, {
+    gate: 'G1',
+    targetPath: cleanBox,
+    extra: {
+      paired_views: [{ view: 'front', ref_mask_png: 'proof/missing_ref.png', render_mask_png: 'proof/missing_ren.png' }],
+      color_swatches: [{ label: 'gold', image: 'proof/missing_swatch.png', roi: [0, 0, 8, 8], target_hex: '#c86432' }]
+    }
+  });
+  const mMissingLint = measureArtTarget(assetDir, missingRefSub.subPath);
+  assert.equal(mMissingLint.ok, false);
+  assert.equal(mMissingLint.lint.ok, false);
+  assert.ok(mMissingLint.lint.errors.some(e => /paired_views\[0\].*ref_mask_png file missing/.test(e)));
+  assert.ok(mMissingLint.lint.errors.some(e => /paired_views\[0\].*render_mask_png file missing/.test(e)));
+  assert.ok(mMissingLint.lint.errors.some(e => /color_swatches\[0\].*image file missing/.test(e)));
 });

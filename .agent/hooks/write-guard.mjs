@@ -143,7 +143,14 @@ process.stdin.on('end', () => {
     }
 
     // Record author/judge provenance for Author != Judge verification in step-gate.mjs.
-    const conversationId = String(payload?.conversationId || payload?.conversation_id || process.env.STUDIO_CONVERSATION_ID || '').trim();
+    const conversationId = String(
+      payload?.conversationId ||
+      payload?.conversation_id ||
+      payload?.sessionId ||
+      payload?.session_id ||
+      process.env.STUDIO_CONVERSATION_ID ||
+      ''
+    ).trim();
     if (activeRole === 'art-qa' && QC_EVIDENCE_ARTIFACT_RE.test(normPath)) {
       try {
         const ws = resolveWorkspace();
