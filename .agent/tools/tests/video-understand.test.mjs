@@ -18,9 +18,11 @@ import {
 import {
   assertCacheContained,
   assertValidSourceRef,
+  buildYtDlpBaseArgs,
   pruneCache,
   readManifest,
   resolveBinaries,
+  selectPreferredSubtitleRequest,
   writeManifestAtomic
 } from '../video-understand.mjs';
 
@@ -60,6 +62,37 @@ function invokeCli(args, envOverrides = {}) {
     try { json = JSON.parse(trimmed); } catch { json = null; }
   }
   return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '', json };
+}
+
+function runFixtureFfmpeg(args) {
+  const binary = path.join(REAL_BIN_DIR, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+  const result = spawnSync(binary, ['-hide_banner', '-loglevel', 'error', ...args], {
+    shell: false,
+    windowsHide: true,
+    maxBuffer: 16 * 1024 * 1024
+  });
+  assert.equal(result.status, 0, String(result.error || result.stderr));
+  return result.stdout;
+}
+
+function requireCliResult(args, cacheDir) {
+  const result = invokeCli([...args, '--bin-dir', REAL_BIN_DIR, '--json'], { STUDIO_VIDEO_CACHE_DIR: cacheDir });
+  assert.equal(result.status, 0, result.stdout || result.stderr);
+  assert.equal(result.json?.ok, true, result.stdout);
+  return result.json;
+}
+
+function assertFramePixels(framePath, expectedRgb, width, height) {
+  const frame = decodePngRgba(fs.readFileSync(framePath));
+  assert.equal(frame.width, width);
+  assert.equal(frame.height, height);
+  const rgb = Buffer.alloc(expectedRgb.length);
+  for (let i = 0; i < width * height; i++) {
+    rgb[i * 3] = frame.data[i * 4];
+    rgb[i * 3 + 1] = frame.data[i * 4 + 1];
+    rgb[i * 3 + 2] = frame.data[i * 4 + 2];
+  }
+  assert.equal(Buffer.compare(rgb, expectedRgb), 0, `Unexpected decoded pixels in ${path.basename(framePath)}`);
 }
 
 function csharpWin32QuoteMethod() {
@@ -137,6 +170,7 @@ if (args.includes('--dump-single-json')) {
   const isLong = target.includes('long1201');
   const isExact1200 = target.includes('exact1200');
   const isOversizedDl = target.includes('oversized_dl');
+  const isMultilang = target.includes('windowed_multilang');
   const dur = isLong ? 1201 : (isExact1200 ? 1200 : (isOversizedDl ? 3 : 95));
   const payload = {
     id: 'stub123',
@@ -146,25 +180,50 @@ if (args.includes('--dump-single-json')) {
       { title: 'Intro', start_time: 0, end_time: 20 },
       { title: 'Shader Node Setup', start_time: 20, end_time: 95 }
     ],
-    automatic_captions: { en: [{ ext: 'vtt', url: 'https://example.com/sub.vtt' }] }
+    ...(isMultilang ? {
+      language: 'en',
+      subtitles: {
+        en: [{ ext: 'vtt', url: 'https://example.com/en.vtt' }],
+        vi: [{ ext: 'vtt', url: 'https://example.com/vi.vtt' }]
+      },
+      automatic_captions: {
+        en: [{ ext: 'vtt', url: 'https://example.com/en-auto.vtt' }],
+        vi: [{ ext: 'vtt', url: 'https://example.com/vi-auto.vtt' }]
+      }
+    } : {
+      automatic_captions: { en: [{ ext: 'vtt', url: 'https://example.com/sub.vtt' }] }
+    })
   };
   process.stdout.write(JSON.stringify(payload) + '\\n');
   process.exit(0);
 }
 const outIdx = args.indexOf('-o');
-if (outIdx !== -1 && args.includes('--skip-download') && args.includes('--write-auto-subs')) {
+if (outIdx !== -1 && args.includes('--skip-download') && (args.includes('--write-subs') || args.includes('--write-auto-subs'))) {
+  if (target.includes('sub_429')) {
+    process.stderr.write('ERROR: Unable to download video subtitles: HTTP Error 429: Too Many Requests\\n');
+    process.exit(1);
+  }
   const tpl = args[outIdx + 1];
-  const vttPath = tpl.replace('%(ext)s', 'en.vtt');
-  const vtt = [
-    'WEBVTT',
-    '',
-    '00:00:21.000 --> 00:00:23.000',
-    '<c>Adjust the shader fresnel power</c>',
-    '',
-    '00:00:22.800 --> 00:00:25.500',
-    'Adjust the shader fresnel power',
-    'to 3.5 for crisp rim contrast.'
-  ].join('\\n');
+  const langIdx = args.indexOf('--sub-langs');
+  const reqLang = langIdx !== -1 ? args[langIdx + 1] : 'en';
+  const vttPath = tpl.replace('%(ext)s', \`\${reqLang}.vtt\`);
+  let vtt;
+  if (target.includes('windowed_multilang') && args.includes('--write-subs')) {
+    vtt = reqLang === 'vi'
+      ? 'WEBVTT\\n\\n00:00:22.000 --> 00:00:26.000\\nPhu de VI trong cua so\\n'
+      : 'WEBVTT\\n\\n00:00:02.000 --> 00:00:05.000\\nIntro outside window\\n\\n00:00:22.000 --> 00:00:26.000\\nHuman EN window cue\\n';
+  } else {
+    vtt = [
+      'WEBVTT',
+      '',
+      '00:00:21.000 --> 00:00:23.000',
+      '<c>Adjust the shader fresnel power</c>',
+      '',
+      '00:00:22.800 --> 00:00:25.500',
+      'Adjust the shader fresnel power',
+      'to 3.5 for crisp rim contrast.'
+    ].join('\\n');
+  }
   fs.mkdirSync(path.dirname(vttPath), { recursive: true });
   fs.writeFileSync(vttPath, vtt, 'utf8');
   process.exit(0);
@@ -177,28 +236,8 @@ if (outIdx !== -1 && !args.includes('--skip-download')) {
     process.stderr.write('ERROR: simulated network drop\\n');
     process.exit(1);
   }
-  if (target.includes('windowed_multilang') && sampleSource && fs.existsSync(sampleSource)) {
-    fs.copyFileSync(sampleSource, tpl.replace('%(ext)s', 'mp4'));
-    fs.writeFileSync(
-      tpl.replace('%(ext)s', 'en-auto.vtt'),
-      'WEBVTT\\n\\n00:00:22.000 --> 00:00:25.000\\nAuto caption fallback\\n',
-      'utf8'
-    );
-    fs.writeFileSync(
-      tpl.replace('%(ext)s', 'en.vtt'),
-      'WEBVTT\\n\\n00:00:02.000 --> 00:00:05.000\\nIntro outside window\\n\\n00:00:22.000 --> 00:00:26.000\\nHuman EN window cue\\n',
-      'utf8'
-    );
-    fs.writeFileSync(
-      tpl.replace('%(ext)s', 'vi.vtt'),
-      'WEBVTT\\n\\n00:00:22.000 --> 00:00:26.000\\nPhu de VI trong cua so\\n',
-      'utf8'
-    );
-    process.exit(0);
-  }
   if (sampleSource && fs.existsSync(sampleSource)) {
     fs.copyFileSync(sampleSource, tpl.replace('%(ext)s', 'mp4'));
-    fs.writeFileSync(tpl.replace('%(ext)s', 'en.vtt'), 'WEBVTT\\n\\n00:00:00.200 --> 00:00:02.500\\nDownloaded slice cue\\n', 'utf8');
     process.exit(0);
   }
 }
@@ -414,7 +453,9 @@ test('Category 3: Security guards, URL/window validation, symlink block & stubbe
   for (const callArgs of recordedCalls) {
     const dashIdx = callArgs.indexOf('--');
     assert.notEqual(dashIdx, -1, `Expected '--' separator in yt-dlp args: ${JSON.stringify(callArgs)}`);
+    const jsRtIdx = callArgs.indexOf('--js-runtimes');
     assert.equal(callArgs.includes('--no-playlist') && callArgs.indexOf('--no-playlist') < dashIdx, true);
+    assert.equal(jsRtIdx !== -1 && jsRtIdx < dashIdx && callArgs[jsRtIdx + 1] === `node:${process.execPath}`, true);
     assert.equal(callArgs.includes('--skip-download') && callArgs.indexOf('--skip-download') < dashIdx, true);
     assert.equal(callArgs[dashIdx + 1], 'https://example.com/watch?v=stub123');
   }
@@ -606,6 +647,155 @@ test('Category 5: view 600 vs 601 cap, sparse >=40s vs <40s, contact sheet RGBA 
   assert.deepEqual(cursorsSeen, [1000, 2000]);
   assert.deepEqual(allTimestamps, [0, 250, 500, 750, 1000, 1250, 1500, 1750, 2000, 2250, 2500, 2750]);
   assert.notEqual(Buffer.compare(sheetBuffers[0], sheetBuffers[1]), 0, 'Burned MM:SS.mmm stamp must reflect page_start_ms offset');
+});
+
+test('Tutorial views use the real sparse first frame and source-pixel crops', t => {
+  const workDir = makeTempDir(t, 'vu-tutorial-cfr-');
+  const cacheDir = path.join(workDir, 'cache');
+  const clipPath = path.join(workDir, 'tutorial.mp4');
+  runFixtureFfmpeg([
+    '-f', 'lavfi', '-i', 'testsrc2=s=64x48:r=24:d=40', '-c:v', 'libx264', '-preset', 'ultrafast', '-an', clipPath
+  ]);
+  const meta = requireCliResult(['metadata', '--input', clipPath], cacheDir);
+
+  const sparse = requireCliResult([
+    'view', '--source-ref', meta.source_ref, '--mode', 'sparse', '--frames-only', '--extract-frames', '--resolution', '64'
+  ], cacheDir);
+  assert.equal(sparse.short_clip_sparse_override, false);
+  assert.equal(sparse.sampled_frame_count, 8);
+  assert.equal(sparse.timestamp_basis, 'local_media_pts');
+  assert.equal(sparse.sampled_timestamps_ms[0], 0);
+  assert.equal(sparse.clip_slice_path, null);
+  assert.ok(fs.existsSync(sparse.contact_sheet_path));
+  const expectedFirst = runFixtureFfmpeg(['-i', clipPath, '-frames:v', '1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1']);
+  assertFramePixels(sparse.frame_paths[0], expectedFirst, 64, 48);
+
+  const crop = requireCliResult([
+    'view', '--source-ref', meta.source_ref, '--mode', 'dense', '--start', '0', '--end', '40',
+    '--fps', '24', '--crop', '9,7,32,20', '--resolution', '2048', '--frames-only', '--extract-frames'
+  ], cacheDir);
+  assert.deepEqual(crop.crop, { x: 9, y: 7, width: 32, height: 20 });
+  assert.deepEqual(crop.frame_dimensions, { width: 32, height: 20 });
+  const expectedCrop = runFixtureFfmpeg([
+    '-i', clipPath, '-vf', 'format=rgb24,crop=32:20:9:7', '-frames:v', '1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'
+  ]);
+  assertFramePixels(crop.frame_paths[0], expectedCrop, 32, 20);
+
+  const noTrack = requireCliResult([
+    'view', '--source-ref', meta.source_ref, '--start', '0', '--end', '200', '--audio-only'
+  ], cacheDir);
+  assert.equal(noTrack.audio_path, null);
+  assert.equal(noTrack.audio_consumption_status, 'NO_AUDIO_TRACK');
+  assert.deepEqual(noTrack.frame_paths, []);
+
+  const replacement = path.join(workDir, 'replacement.mp4');
+  runFixtureFfmpeg([
+    '-f', 'lavfi', '-i', 'color=black:s=64x48:r=24:d=1', '-c:v', 'libx264', '-preset', 'ultrafast', '-an', replacement
+  ]);
+  fs.copyFileSync(replacement, clipPath);
+  for (const command of ['view', 'motion-measure']) {
+    const result = invokeCli([command, '--bin-dir', REAL_BIN_DIR, '--source-ref', meta.source_ref, '--json'], {
+      STUDIO_VIDEO_CACHE_DIR: cacheDir
+    });
+    assert.equal(result.status, 1, result.stdout || result.stderr);
+    assert.equal(result.json?.error_code, 'SOURCE_CHANGED');
+  }
+  assert.notEqual(requireCliResult(['metadata', '--input', clipPath], cacheDir).source_ref, meta.source_ref);
+});
+
+test('Dense views preserve VFR frame identity across adjacent pages', t => {
+  const workDir = makeTempDir(t, 'vu-tutorial-vfr-');
+  const cacheDir = path.join(workDir, 'cache');
+  const clipPath = path.join(workDir, 'vfr.mp4');
+  runFixtureFfmpeg([
+    '-f', 'lavfi', '-i', 'testsrc2=s=96x64:r=30:d=0.5',
+    '-vf', "select='eq(n,0)+eq(n,2)+eq(n,3)+eq(n,5)+eq(n,6)+eq(n,10)+eq(n,12)'",
+    '-fps_mode', 'passthrough', '-c:v', 'libx264', '-preset', 'ultrafast', '-video_track_timescale', '30000', '-an', clipPath
+  ]);
+  const sourceFrames = runFixtureFfmpeg([
+    '-i', clipPath, '-fps_mode', 'passthrough', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'
+  ]);
+  const frameBytes = 96 * 64 * 3;
+  assert.equal(sourceFrames.length, frameBytes * 7);
+  const meta = requireCliResult(['metadata', '--input', clipPath], cacheDir);
+  const args = [
+    'view', '--source-ref', meta.source_ref, '--mode', 'dense', '--fps', '60', '--start', '0', '--end', '200',
+    '--page-ms', '100', '--frames-only', '--extract-frames', '--resolution', '96'
+  ];
+  const first = requireCliResult(args, cacheDir);
+  assert.equal(first.next_cursor, 100);
+  const second = requireCliResult([...args, '--cursor', String(first.next_cursor)], cacheDir);
+  assert.equal(second.next_cursor, null);
+  assert.deepEqual(first.sampled_timestamps_ms, [0, 67]);
+  assert.deepEqual(second.sampled_timestamps_ms, [100, 167]);
+  const selected = [...first.frame_paths, ...second.frame_paths];
+  assert.equal(selected.length, 4);
+  for (const [i, frame] of selected.entries()) {
+    assertFramePixels(frame, sourceFrames.subarray(i * frameBytes, (i + 1) * frameBytes), 96, 64);
+  }
+});
+
+test('Dense 60 fps views respect the 600-frame page cap', t => {
+  const workDir = makeTempDir(t, 'vu-tutorial-60fps-');
+  const cacheDir = path.join(workDir, 'cache');
+  const clipPath = path.join(workDir, '60fps.mp4');
+  runFixtureFfmpeg([
+    '-f', 'lavfi', '-i', 'color=s=64x48:r=60:d=10.1', '-c:v', 'libx264', '-preset', 'ultrafast', '-an', clipPath
+  ]);
+  const meta = requireCliResult(['metadata', '--input', clipPath], cacheDir);
+  const args = [
+    'view', '--source-ref', meta.source_ref, '--mode', 'dense', '--fps', '60', '--start', '0', '--end', '10100', '--frames-only'
+  ];
+  const overCap = invokeCli([...args, '--bin-dir', REAL_BIN_DIR, '--json'], { STUDIO_VIDEO_CACHE_DIR: cacheDir });
+  assert.equal(overCap.status, 1, overCap.stdout);
+  assert.equal(overCap.json?.error_code, 'FRAME_WINDOW_EXCEEDED');
+  const first = requireCliResult([...args, '--page-ms', '10000'], cacheDir);
+  assert.equal(first.sampled_frame_count, 600);
+  assert.deepEqual(first.sampled_timestamps_ms.slice(0, 3), [0, 17, 33]);
+  assert.equal(first.sampled_timestamps_ms.at(-1), 9983);
+  assert.equal(first.next_cursor, 10000);
+  const second = requireCliResult([...args, '--page-ms', '10000', '--cursor', String(first.next_cursor)], cacheDir);
+  assert.deepEqual(second.sampled_timestamps_ms, [10000, 10017, 10033, 10050, 10067, 10083]);
+  assert.equal(second.next_cursor, null);
+});
+
+test('Audio-only views align extracted samples and captions on the fetched source clock', t => {
+  const workDir = makeTempDir(t, 'vu-tutorial-audio-');
+  const cacheDir = path.join(workDir, 'cache');
+  const clipPath = path.join(workDir, 'tones.mp4');
+  runFixtureFfmpeg([
+    '-f', 'lavfi', '-i', 'color=s=64x48:r=24:d=6',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=16000:duration=3',
+    '-f', 'lavfi', '-i', 'sine=frequency=880:sample_rate=16000:duration=3',
+    '-filter_complex', '[1:a][2:a]concat=n=2:v=0:a=1[tone]', '-map', '0:v', '-map', '[tone]',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', clipPath
+  ]);
+  fs.writeFileSync(path.join(workDir, 'tones.srt'), [
+    '1\n00:00:01,100 --> 00:00:01,800\nOutside the fetched window',
+    '2\n00:00:02,000 --> 00:00:03,000\nFirst tone',
+    '3\n00:00:03,250 --> 00:00:03,600\nSecond tone',
+    ''
+  ].join('\n\n'));
+  const fetched = requireCliResult(['fetch', '--input', clipPath, '--window', '00:02-00:05'], cacheDir);
+  assert.equal(fetched.window_offset_ms, 2000);
+  const audio = requireCliResult([
+    'view', '--source-ref', fetched.source_ref, '--start', '3200', '--end', '4000', '--audio-only'
+  ], cacheDir);
+  assert.equal(audio.window_ms.start_ms, 3200);
+  assert.deepEqual(audio.transcript_excerpt.map(({ start_ms, end_ms, text }) => [start_ms, end_ms, text]), [
+    [3250, 3600, 'Second tone']
+  ]);
+  assert.equal(audio.audio_consumption_status, 'AUDIO_UNREAD');
+  assert.equal(audio.contact_sheet_path, null);
+  assert.equal(audio.clip_slice_path, null);
+  assert.deepEqual(audio.frame_paths, []);
+  const decoded = runFixtureFfmpeg(['-i', audio.audio_path, '-ar', '16000', '-ac', '1', '-f', 's16le', 'pipe:1']);
+  assert.ok(decoded.length >= 16000 * 2 * 0.7);
+  let risingZeroCrossings = 0;
+  for (let sample = 1601; sample < 9601; sample++) {
+    if (decoded.readInt16LE((sample - 1) * 2) < 0 && decoded.readInt16LE(sample * 2) >= 0) risingZeroCrossings++;
+  }
+  assert.ok(Math.abs(risingZeroCrossings * 2 - 880) <= 5, `Expected 880 Hz, got ${risingZeroCrossings * 2} Hz`);
 });
 
 test('Category 6: mock-media defects (none/pop/freeze/loop-seam), zero-baseline guards, opt-in ignore-rect & TTL->LRU cache', t => {
@@ -822,6 +1012,67 @@ test('Category 6: mock-media defects (none/pop/freeze/loop-seam), zero-baseline 
   } else {
     assert.equal(fs.statSync(WORKSPACE_DEFAULT_CACHE).mtimeMs, PRE_CACHE_MTIME);
   }
+});
+
+test('Fetch preserves VFR timing in one slice and only subdivides constant cadence', t => {
+  const cacheDir = makeTempDir(t, 'vu-cadence-cache-');
+  const workDir = makeTempDir(t, 'vu-cadence-work-');
+  const variablePath = path.join(workDir, 'variable.mp4');
+  runFixtureFfmpeg([
+    '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=24:duration=3',
+    '-vf', 'setpts=N+floor(N/2)', '-fps_mode', 'passthrough',
+    '-c:v', 'libx264', '-preset', 'ultrafast', variablePath
+  ]);
+
+  const tooLarge = invokeCli([
+    'fetch', '--input', variablePath, '--max-slice-mb', '0.01', '--bin-dir', REAL_BIN_DIR, '--json'
+  ], { STUDIO_VIDEO_CACHE_DIR: cacheDir });
+  assert.equal(tooLarge.status, 1, tooLarge.stdout);
+  assert.equal(tooLarge.json?.error_code, 'VFR_SPLIT_UNSUPPORTED');
+  assert.match(tooLarge.json.message, /Narrow --window.*metadata --input/);
+
+  const windowed = requireCliResult(['fetch', '--input', variablePath, '--window', '00:00-00:01'], cacheDir);
+  assert.equal(windowed.slice_paths.length, 1);
+  const view = requireCliResult([
+    'view', '--source-ref', windowed.source_ref, '--mode', 'dense', '--fps', '60',
+    '--end', '410', '--frames-only'
+  ], cacheDir);
+  assert.deepEqual(view.sampled_timestamps_ms, [0, 42, 125, 167, 250, 292, 375]);
+
+  const constantPath = path.join(workDir, 'constant.mp4');
+  requireCliResult(['mock-media', '--out', constantPath, '--inject', 'freeze'], cacheDir);
+  const split = requireCliResult([
+    'fetch', '--input', constantPath, '--max-slice-mb', '0.0724', '--window', '00:00-00:03'
+  ], cacheDir);
+  assert.ok(split.slice_paths.length > 1);
+  assert.equal(split.metadata.frame_count, 72);
+});
+
+test('Fetch subdivision checks audio and video start alignment', t => {
+  const cacheDir = makeTempDir(t, 'vu-track-align-cache-');
+  const workDir = makeTempDir(t, 'vu-track-align-work-');
+  const delayedPath = path.join(workDir, 'delayed.mp4');
+  runFixtureFfmpeg([
+    '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=24:duration=3',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=5',
+    '-af', 'asetpts=PTS+2/TB', '-fps_mode', 'passthrough',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', delayedPath
+  ]);
+
+  const delayed = invokeCli([
+    'fetch', '--input', delayedPath, '--max-slice-mb', '0.025', '--bin-dir', REAL_BIN_DIR, '--json'
+  ], { STUDIO_VIDEO_CACHE_DIR: cacheDir });
+  assert.equal(delayed.status, 1, delayed.stdout);
+  assert.equal(delayed.json?.error_code, 'SLICE_TIMING_UNVERIFIED');
+  assert.match(delayed.json.message, /Narrow --window/);
+
+  const alignedPath = path.join(workDir, 'aligned.mp4');
+  requireCliResult(['mock-media', '--out', alignedPath, '--inject', 'freeze'], cacheDir);
+  const aligned = requireCliResult([
+    'fetch', '--input', alignedPath, '--max-slice-mb', '0.0724', '--window', '00:00-00:03'
+  ], cacheDir);
+  assert.ok(aligned.slice_paths.length > 1);
+  assert.equal(aligned.metadata.audio_state, 'HAS_ACTIVE_AUDIO');
 });
 
 test('Category 7: Multi-slice fetch (--input & --url) across metadata/view/motion-measure & zero-orphan cache hygiene', t => {
@@ -1080,4 +1331,178 @@ test('Category 8: Windowed fetch source-offset alignment (Playbook A, motion-mea
   const savedTranscript = JSON.parse(fs.readFileSync(urlWinFetch.json.transcript_path, 'utf8'));
   assert.equal(savedTranscript.cues.length, 1);
   assert.equal(savedTranscript.cues[0].text, 'Human EN window cue');
+  const allCalls = JSON.parse(fs.readFileSync(ytLog, 'utf8'));
+  const dlCall = allCalls.find(c => c.includes('--merge-output-format'));
+  const subCall = allCalls.find(c => c.includes('--write-subs'));
+  assert.ok(dlCall, 'Expected media download yt-dlp invocation');
+  assert.equal(dlCall.includes('--write-subs') || dlCall.includes('--write-auto-subs'), false);
+  assert.ok(subCall, 'Expected decoupled human subtitle yt-dlp invocation');
+  assert.equal(subCall[subCall.indexOf('--sub-langs') + 1], 'en');
+  assert.equal(subCall[subCall.indexOf('--js-runtimes') + 1], `node:${process.execPath}`);
+});
+
+test('Category 9: yt-dlp JS runtime base args, subtitle selection & HTTP-429 decoupled fetch', t => {
+  assert.deepEqual(buildYtDlpBaseArgs(), ['--no-playlist', '--js-runtimes', `node:${process.execPath}`]);
+
+  const entry = [{ ext: 'vtt', url: 'https://example.com/sub.vtt' }];
+  assert.deepEqual(
+    selectPreferredSubtitleRequest({
+      language: 'vi',
+      subtitles: { live_chat: entry, en: entry, 'vi-VN': entry },
+      automatic_captions: { 'en-orig': entry, vi: entry }
+    }),
+    { mode: 'human', lang: 'vi-VN' }
+  );
+  assert.deepEqual(
+    selectPreferredSubtitleRequest({
+      language: 'en-US',
+      subtitles: { vi: entry, 'en-GB': entry, 'en-US': entry }
+    }),
+    { mode: 'human', lang: 'en-US' }
+  );
+  assert.deepEqual(
+    selectPreferredSubtitleRequest({
+      language: 'en',
+      subtitles: { fr: entry, live_chat: entry },
+      automatic_captions: { en: entry, vi: entry, 'en-orig': entry }
+    }),
+    { mode: 'auto', lang: 'en-orig' }
+  );
+  assert.deepEqual(
+    selectPreferredSubtitleRequest({
+      language: 'ja',
+      automatic_captions: { en: entry, vi: entry, 'ja-orig': entry }
+    }),
+    { mode: 'auto', lang: 'ja-orig' }
+  );
+  assert.deepEqual(
+    selectPreferredSubtitleRequest({
+      language: 'en',
+      automatic_captions: { en: entry, vi: entry }
+    }),
+    { mode: 'auto', lang: 'en' }
+  );
+  assert.deepEqual(
+    selectPreferredSubtitleRequest({
+      language: 'vi',
+      automatic_captions: { en: entry, vi: entry }
+    }),
+    { mode: 'auto', lang: 'vi' }
+  );
+  assert.deepEqual(
+    selectPreferredSubtitleRequest({
+      automatic_captions: { vi: entry, fr: entry }
+    }),
+    { mode: 'auto', lang: 'vi' }
+  );
+  assert.equal(
+    selectPreferredSubtitleRequest({
+      language: 'ja',
+      subtitles: { live_chat: entry, ja: entry },
+      automatic_captions: { live_chat: entry, fr: entry, 'en-orig': [] }
+    }),
+    null
+  );
+  assert.equal(selectPreferredSubtitleRequest(null), null);
+
+  const cacheDir = makeTempDir(t, 'vu-cat9-cache-');
+  const workDir = makeTempDir(t, 'vu-cat9-work-');
+  const binDir = makeTempDir(t, 'vu-cat9-bin-');
+  buildNativeExeForwarder(binDir, 'ffmpeg', path.join(REAL_BIN_DIR, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'));
+  buildNativeExeForwarder(binDir, 'ffprobe', path.join(REAL_BIN_DIR, process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe'));
+
+  const clipPath = path.join(workDir, 'clip.mp4');
+  const enc = spawnSync(
+    path.join(REAL_BIN_DIR, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'),
+    ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=#334455:s=160x90:r=10:d=2', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '30', '-pix_fmt', 'yuv420p', '-an', '--', clipPath],
+    { shell: false, windowsHide: true }
+  );
+  assert.equal(enc.status, 0, enc.stderr);
+
+  const ytLog = path.join(binDir, 'yt-cat9-log.json');
+  buildNativeYtDlpStub(binDir, ytLog, clipPath);
+
+  const res429 = invokeCli(
+    ['fetch', '--bin-dir', binDir, '--url', 'https://example.com/watch?v=sub_429', '--json'],
+    { STUDIO_VIDEO_CACHE_DIR: cacheDir }
+  );
+  assert.equal(res429.status, 0, res429.stderr);
+  assert.equal(res429.json?.ok, true);
+  assert.equal(res429.json?.transcript_path, null);
+
+  const calls429 = JSON.parse(fs.readFileSync(ytLog, 'utf8'));
+  assert.equal(calls429.length, 3);
+  for (const args of calls429) {
+    const jsRtIdx = args.indexOf('--js-runtimes');
+    assert.equal(jsRtIdx !== -1 && args[jsRtIdx + 1] === `node:${process.execPath}`, true);
+  }
+  const dl429 = calls429.find(c => c.includes('--merge-output-format'));
+  assert.ok(dl429);
+  assert.equal(dl429.includes('--write-subs') || dl429.includes('--write-auto-subs'), false);
+});
+
+test('Caption provenance follows the downloaded track through tutorial views', t => {
+  const cacheDir = makeTempDir(t, 'vu-caption-cache-');
+  const workDir = makeTempDir(t, 'vu-caption-work-');
+  const binDir = makeTempDir(t, 'vu-caption-bin-');
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  buildNativeExeForwarder(binDir, 'ffmpeg', path.join(REAL_BIN_DIR, `ffmpeg${ext}`));
+  buildNativeExeForwarder(binDir, 'ffprobe', path.join(REAL_BIN_DIR, `ffprobe${ext}`));
+
+  const clipPath = path.join(workDir, 'tutorial.mp4');
+  runFixtureFfmpeg(['-f', 'lavfi', '-i', 'color=c=gray:s=96x54:r=12:d=2', '-c:v', 'libx264', '-an', clipPath]);
+  const logPath = path.join(binDir, 'yt-log.json');
+  buildNativeYtDlpStub(binDir, logPath, clipPath);
+  const stubPath = path.join(binDir, 'yt-dlp-stub-logic.mjs');
+  const stub = fs.readFileSync(stubPath, 'utf8');
+  fs.writeFileSync(stubPath, stub.replace('  process.stdout.write(JSON.stringify(payload)', `
+  payload.language = 'en';
+  payload.subtitles = { fr: [{ ext: 'vtt', url: 'https://example.com/fr.vtt' }] };
+  payload.automatic_captions = { 'en-orig': [{ ext: 'vtt', url: 'https://example.com/en-orig.vtt' }] };
+  process.stdout.write(JSON.stringify(payload)`));
+
+  function run(args) {
+    const result = invokeCli([...args, '--bin-dir', binDir, '--json'], { STUDIO_VIDEO_CACHE_DIR: cacheDir });
+    assert.equal(result.status, 0, result.stdout || result.stderr);
+    return result.json;
+  }
+
+  const url = 'https://example.com/watch?v=caption_track';
+  const expected = { kind: 'auto_cc', language: 'en-orig' };
+  const prefilter = run(['prefilter', '--url', url]);
+  assert.equal(prefilter.subtitle_status, 'auto_cc');
+  assert.deepEqual(prefilter.caption_request, expected);
+  assert.deepEqual(prefilter.caption_provenance, expected);
+  assert.equal(prefilter.caption_status, 'available');
+
+  const media = run(['fetch', '--url', url, '--window', '00:21-00:23']);
+  assert.equal(media.caption_status, 'available');
+  assert.deepEqual(media.caption_provenance, expected);
+  const saved = JSON.parse(fs.readFileSync(media.transcript_path, 'utf8'));
+  assert.deepEqual(saved.caption_provenance, expected);
+  assert.ok(saved.cues.length > 0);
+  for (const mode of ['--frames-only', '--audio-only']) {
+    const view = run(['view', '--source-ref', media.source_ref, mode]);
+    assert.equal(view.caption_status, 'available');
+    assert.deepEqual(view.caption_provenance, expected);
+    assert.deepEqual(view.transcript_excerpt, saved.cues);
+  }
+  const subtitleCall = JSON.parse(fs.readFileSync(logPath, 'utf8')).find(call => call.includes('--write-auto-subs'));
+  assert.equal(subtitleCall[subtitleCall.indexOf('--sub-langs') + 1], 'en-orig');
+
+  const failed = run(['fetch', '--url', 'https://example.com/watch?v=caption_track_sub_429']);
+  assert.equal(failed.caption_status, 'download_failed');
+  assert.deepEqual(failed.caption_request, expected);
+  assert.equal(failed.caption_provenance, null);
+  assert.equal(failed.transcript_path, null);
+  const failedView = run(['view', '--source-ref', failed.source_ref, '--audio-only']);
+  assert.equal(failedView.caption_status, 'download_failed');
+  assert.equal(failedView.caption_provenance, null);
+
+  const noSidecar = run(['metadata', '--input', clipPath]);
+  assert.equal(noSidecar.caption_status, 'none');
+  fs.writeFileSync(path.join(workDir, 'tutorial.vtt'), 'WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nA local cue\n');
+  const local = run(['metadata', '--input', clipPath]);
+  const localView = run(['view', '--source-ref', local.source_ref, '--audio-only']);
+  assert.deepEqual(localView.caption_provenance, { kind: 'local_unknown', language: null });
 });

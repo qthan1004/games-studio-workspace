@@ -36,6 +36,8 @@ Retire design, production-workflow, and technical uncertainty with sourced facts
 
 ## Evidence Standard (`confirmed | assumed | unknown`)
 
+- For technical tutorial study, use the opt-in [video-understanding workflow](../../../workflows/video-research-and-motion-qa.md#study-a-technical-tutorial) to extract and verify a reproducible method.
+
 Every research brief MUST label claims explicitly:
 - **`confirmed`:** Directly observed in repo files (`path#Lstart-Lend`), executable logs, or primary benchmark/production sources.
 - **`assumed`:** Design or workflow hypothesis inferred from patterns — must be tested or flagged for `producer` / `clarify` / `proof/method_ledger.json`.
