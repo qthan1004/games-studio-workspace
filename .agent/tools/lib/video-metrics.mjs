@@ -447,11 +447,13 @@ export function createMotionAccumulator(opts) {
     srcWidth = width,
     srcHeight = height,
     fps = 24,
+    windowOffsetMs = 0,
     profile = 'general',
     ignoreRect = null,
     expectedFrames = null,
     maxAnomalies = 5
   } = opts;
+  const baseOffsetMs = Number.isFinite(Number(windowOffsetMs)) ? Math.max(0, Math.round(Number(windowOffsetMs))) : 0;
   const preset = MOTION_PROFILES[profile] || MOTION_PROFILES.general;
   const { mask: ignoreMask, activePixels } = buildIgnoreMask(width, height, ignoreRect, srcWidth, srcHeight);
   const snapshotCap = Math.max(24, maxAnomalies * 4);
@@ -497,7 +499,7 @@ export function createMotionAccumulator(opts) {
         transitions.push({
           from_frame: fromIdx,
           to_frame: toIdx,
-          timestamp_ms: fps > 0 ? Math.round((toIdx * 1000) / fps) : 0,
+          timestamp_ms: baseOffsetMs + (fps > 0 ? Math.round((toIdx * 1000) / fps) : 0),
           mad: m.mad,
           p95: m.p95
         });
@@ -569,8 +571,8 @@ export function createMotionAccumulator(opts) {
               end_frame: endFrame,
               frame_count: endFrame - startFrame + 1,
               transition_count: runCount,
-              start_ms: fps > 0 ? Math.round((startFrame * 1000) / fps) : 0,
-              end_ms: fps > 0 ? Math.round((endFrame * 1000) / fps) : 0,
+              start_ms: baseOffsetMs + (fps > 0 ? Math.round((startFrame * 1000) / fps) : 0),
+              end_ms: baseOffsetMs + (fps > 0 ? Math.round((endFrame * 1000) / fps) : 0),
               max_mad: Number(spanMaxMad.toFixed(4))
             });
           }
@@ -644,7 +646,7 @@ export function createMotionAccumulator(opts) {
           kind: 'loop-seam',
           from_frame: frameCount - 1,
           to_frame: 0,
-          timestamp_ms: fps > 0 ? Math.round(((frameCount - 1) * 1000) / fps) : 0,
+          timestamp_ms: baseOffsetMs + (fps > 0 ? Math.round(((frameCount - 1) * 1000) / fps) : 0),
           mad: seamMetrics.mad,
           leftRgb: prevFrame,
           rightRgb: firstFrame

@@ -177,6 +177,25 @@ if (outIdx !== -1 && !args.includes('--skip-download')) {
     process.stderr.write('ERROR: simulated network drop\\n');
     process.exit(1);
   }
+  if (target.includes('windowed_multilang') && sampleSource && fs.existsSync(sampleSource)) {
+    fs.copyFileSync(sampleSource, tpl.replace('%(ext)s', 'mp4'));
+    fs.writeFileSync(
+      tpl.replace('%(ext)s', 'en-auto.vtt'),
+      'WEBVTT\\n\\n00:00:22.000 --> 00:00:25.000\\nAuto caption fallback\\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      tpl.replace('%(ext)s', 'en.vtt'),
+      'WEBVTT\\n\\n00:00:02.000 --> 00:00:05.000\\nIntro outside window\\n\\n00:00:22.000 --> 00:00:26.000\\nHuman EN window cue\\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      tpl.replace('%(ext)s', 'vi.vtt'),
+      'WEBVTT\\n\\n00:00:22.000 --> 00:00:26.000\\nPhu de VI trong cua so\\n',
+      'utf8'
+    );
+    process.exit(0);
+  }
   if (sampleSource && fs.existsSync(sampleSource)) {
     fs.copyFileSync(sampleSource, tpl.replace('%(ext)s', 'mp4'));
     fs.writeFileSync(tpl.replace('%(ext)s', 'en.vtt'), 'WEBVTT\\n\\n00:00:00.200 --> 00:00:02.500\\nDownloaded slice cue\\n', 'utf8');
@@ -923,4 +942,142 @@ test('Category 7: Multi-slice fetch (--input & --url) across metadata/view/motio
   assert.equal(remainingSubdirs.length, 0);
   const remainingMp4s = remainingTopItems.filter(d => /\.mp4$/i.test(d.name));
   assert.equal(remainingMp4s.length, 0);
+});
+
+test('Category 8: Windowed fetch source-offset alignment (Playbook A, motion-measure, transcripts & multi-VTT cleanup)', t => {
+  const cacheDir = makeTempDir(t, 'vu-cat8-cache-');
+  const workDir = makeTempDir(t, 'vu-cat8-work-');
+  const hybridBinDir = makeTempDir(t, 'vu-cat8-hybridbin-');
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  const ffmpegExe = path.join(REAL_BIN_DIR, `ffmpeg${ext}`);
+
+  buildNativeExeForwarder(hybridBinDir, 'ffmpeg', ffmpegExe);
+  buildNativeExeForwarder(hybridBinDir, 'ffprobe', path.join(REAL_BIN_DIR, `ffprobe${ext}`));
+
+  const tutorialPath = path.join(workDir, 'tutorial360.mp4');
+  const encTut = spawnSync(
+    ffmpegExe,
+    ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=#182436:s=64x36:r=2:d=360', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '40', '-pix_fmt', 'yuv420p', '-an', '--', tutorialPath],
+    { shell: false, encoding: 'utf8', windowsHide: true }
+  );
+  assert.equal(encTut.status, 0, encTut.stderr);
+  fs.writeFileSync(
+    path.join(workDir, 'tutorial360.vtt'),
+    [
+      'WEBVTT',
+      '',
+      '00:00:02.000 --> 00:00:05.000',
+      'Intro greeting outside window',
+      '',
+      '00:03:20.000 --> 00:03:25.000',
+      'Overview inside window before zoom',
+      '',
+      '00:03:50.000 --> 00:04:02.000',
+      'Shader modifier tweak inside dense zoom',
+      '',
+      '00:05:50.000 --> 00:05:55.000',
+      'Outro outside window'
+    ].join('\n'),
+    'utf8'
+  );
+
+  const pbFetch = invokeCli(
+    ['fetch', '--bin-dir', REAL_BIN_DIR, '--input', tutorialPath, '--window', '03:10-05:40', '--json'],
+    { STUDIO_VIDEO_CACHE_DIR: cacheDir }
+  );
+  assert.equal(pbFetch.status, 0, pbFetch.stderr);
+  assert.equal(pbFetch.json?.window_offset_ms, 190_000);
+  assert.deepEqual(pbFetch.json?.source_window_ms, { start_ms: 190_000, end_ms: 340_000 });
+
+  const pbSparse = invokeCli(
+    ['view', '--bin-dir', REAL_BIN_DIR, '--source-ref', pbFetch.json.source_ref, '--mode', 'sparse', '--json'],
+    { STUDIO_VIDEO_CACHE_DIR: cacheDir }
+  );
+  assert.equal(pbSparse.status, 0, pbSparse.stderr);
+  assert.equal(pbSparse.json?.window_ms.start_ms, 190_000);
+  assert.equal(pbSparse.json?.window_ms.end_ms, 340_000);
+  assert.equal(pbSparse.json?.sampled_timestamps_ms[0], 190_000);
+  assert.equal(pbSparse.json?.transcript_excerpt.length, 2);
+  assert.equal(pbSparse.json?.transcript_excerpt.some(c => c.text.includes('Intro')), false);
+
+  const pbDenseP1 = invokeCli(
+    ['view', '--bin-dir', REAL_BIN_DIR, '--source-ref', pbFetch.json.source_ref, '--mode', 'dense', '--start', '03:45', '--end', '04:15', '--fps', '2', '--page-ms', '15000', '--json'],
+    { STUDIO_VIDEO_CACHE_DIR: cacheDir }
+  );
+  assert.equal(pbDenseP1.status, 0, pbDenseP1.stderr);
+  assert.equal(pbDenseP1.json?.window_ms.start_ms, 225_000);
+  assert.equal(pbDenseP1.json?.window_ms.end_ms, 240_000);
+  assert.equal(pbDenseP1.json?.next_cursor, 240_000);
+  assert.equal(pbDenseP1.json?.sampled_timestamps_ms[0], 225_000);
+  assert.equal(pbDenseP1.json?.transcript_excerpt.length, 1);
+  assert.equal(pbDenseP1.json?.transcript_excerpt[0].text, 'Shader modifier tweak inside dense zoom');
+
+  const pbDenseP2 = invokeCli(
+    ['view', '--bin-dir', REAL_BIN_DIR, '--source-ref', pbFetch.json.source_ref, '--mode', 'dense', '--start', '03:45', '--end', '04:15', '--fps', '2', '--page-ms', '15000', '--cursor', String(pbDenseP1.json.next_cursor), '--json'],
+    { STUDIO_VIDEO_CACHE_DIR: cacheDir }
+  );
+  assert.equal(pbDenseP2.status, 0, pbDenseP2.stderr);
+  assert.equal(pbDenseP2.json?.window_ms.start_ms, 240_000);
+  assert.equal(pbDenseP2.json?.window_ms.end_ms, 255_000);
+  assert.equal(pbDenseP2.json?.next_cursor, null);
+
+  const outOfWinView = invokeCli(
+    ['view', '--bin-dir', REAL_BIN_DIR, '--source-ref', pbFetch.json.source_ref, '--start', '00:10', '--end', '00:20', '--json'],
+    { STUDIO_VIDEO_CACHE_DIR: cacheDir }
+  );
+  assert.equal(outOfWinView.status, 1);
+  assert.equal(outOfWinView.json?.error_code, 'INVALID_WINDOW');
+
+  const pop4Path = path.join(workDir, 'pop4s.mp4');
+  const pop4Gen = invokeCli(
+    ['mock-media', '--bin-dir', REAL_BIN_DIR, '--out', pop4Path, '--duration', '4.0', '--fps', '24', '--inject', 'pop', '--json'],
+    { STUDIO_VIDEO_CACHE_DIR: cacheDir }
+  );
+  assert.equal(pop4Gen.status, 0, pop4Gen.stderr);
+  const popWinFetch = invokeCli(
+    ['fetch', '--bin-dir', REAL_BIN_DIR, '--input', pop4Path, '--window', '00:01-00:04', '--json'],
+    { STUDIO_VIDEO_CACHE_DIR: cacheDir }
+  );
+  assert.equal(popWinFetch.status, 0, popWinFetch.stderr);
+  const popWinMotion = invokeCli(
+    ['motion-measure', '--bin-dir', REAL_BIN_DIR, '--source-ref', popWinFetch.json.source_ref, '--json'],
+    { STUDIO_VIDEO_CACHE_DIR: cacheDir }
+  );
+  assert.equal(popWinMotion.status, 0, popWinMotion.stderr);
+  assert.equal(popWinMotion.json?.window_offset_ms, 1000);
+  assert.equal(popWinMotion.json?.pop_spikes.length, 1);
+  assert.equal(popWinMotion.json?.pop_spikes[0].timestamp_ms, 2000);
+
+  const tenSecClip = path.join(workDir, 'ten_sec.mp4');
+  spawnSync(
+    ffmpegExe,
+    ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=#223344:s=160x90:r=10:d=10', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '30', '-pix_fmt', 'yuv420p', '-an', '--', tenSecClip],
+    { shell: false, windowsHide: true }
+  );
+  const ytLog = path.join(hybridBinDir, 'yt-cat8-log.json');
+  buildNativeYtDlpStub(hybridBinDir, ytLog, tenSecClip);
+
+  const remoteOobWin = invokeCli(
+    ['fetch', '--bin-dir', hybridBinDir, '--url', 'https://example.com/watch?v=windowed_multilang', '--window', '02:00-02:30', '--json'],
+    { STUDIO_VIDEO_CACHE_DIR: cacheDir }
+  );
+  assert.equal(remoteOobWin.status, 1);
+  assert.equal(remoteOobWin.json?.error_code, 'INVALID_WINDOW');
+  const callsAfterOob = JSON.parse(fs.readFileSync(ytLog, 'utf8'));
+  assert.equal(callsAfterOob.length, 1, 'Expected pre-download INVALID_WINDOW rejection without 2nd yt-dlp download call');
+
+  const urlWinFetch = invokeCli(
+    ['fetch', '--bin-dir', hybridBinDir, '--url', 'https://example.com/watch?v=windowed_multilang', '--window', '00:20-00:30', '--json'],
+    { STUDIO_VIDEO_CACHE_DIR: cacheDir }
+  );
+  assert.equal(urlWinFetch.status, 0, urlWinFetch.stderr);
+  assert.equal(urlWinFetch.json?.window_offset_ms, 20_000);
+  assert.deepEqual(urlWinFetch.json?.source_window_ms, { start_ms: 20_000, end_ms: 30_000 });
+
+  const urlEntryDir = path.join(fs.realpathSync(cacheDir), urlWinFetch.json.source_ref);
+  const entryFiles = fs.readdirSync(urlEntryDir);
+  assert.equal(entryFiles.some(f => /\.(vtt|srt)$/i.test(f)), false, `Expected 0 leftover raw subtitle files, got: ${entryFiles.join(',')}`);
+  const savedTranscript = JSON.parse(fs.readFileSync(urlWinFetch.json.transcript_path, 'utf8'));
+  assert.equal(savedTranscript.cues.length, 1);
+  assert.equal(savedTranscript.cues[0].text, 'Human EN window cue');
 });

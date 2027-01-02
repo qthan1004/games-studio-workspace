@@ -656,12 +656,26 @@ function registerMediaInCache(realCacheRoot, sourceRef, entryPatch) {
   assertValidSourceRef(sourceRef);
   const entryDir = assertCacheContained(realCacheRoot, path.join(realCacheRoot, sourceRef));
   fs.mkdirSync(entryDir, { recursive: true });
-  const metaCopyPath = assertCacheContained(realCacheRoot, path.join(entryDir, 'metadata.json'));
-  fs.writeFileSync(metaCopyPath, JSON.stringify(entryPatch.metadata, null, 2) + '\n', 'utf8');
 
   const manifest = readManifest(realCacheRoot);
   const now = Date.now();
   const prev = manifest.entries[sourceRef] || {};
+  const windowOffsetMs = Number.isFinite(Number(entryPatch.window_offset_ms))
+    ? Math.max(0, Math.round(Number(entryPatch.window_offset_ms)))
+    : Math.max(0, Math.round(Number(prev.window_offset_ms) || 0));
+  const durationMs = Number(entryPatch.metadata?.duration_ms) || 0;
+  const sourceWindowMs = entryPatch.source_window_ms || {
+    start_ms: windowOffsetMs,
+    end_ms: windowOffsetMs + durationMs
+  };
+  const enrichedMetadata = {
+    ...entryPatch.metadata,
+    window_offset_ms: windowOffsetMs,
+    source_window_ms: sourceWindowMs
+  };
+  const metaCopyPath = assertCacheContained(realCacheRoot, path.join(entryDir, 'metadata.json'));
+  fs.writeFileSync(metaCopyPath, JSON.stringify(enrichedMetadata, null, 2) + '\n', 'utf8');
+
   const slicePaths = entryPatch.slice_paths || prev.slice_paths || [entryPatch.media_path];
   const updated = {
     source_ref: sourceRef,
@@ -669,12 +683,14 @@ function registerMediaInCache(realCacheRoot, sourceRef, entryPatch) {
     last_accessed_at: now,
     origin_type: entryPatch.origin_type || prev.origin_type || 'local',
     origin: entryPatch.origin || prev.origin || entryPatch.media_path,
+    window_offset_ms: windowOffsetMs,
+    source_window_ms: sourceWindowMs,
     media_path: entryPatch.media_path,
     concat_path: entryPatch.concat_path ?? prev.concat_path ?? null,
     slice_paths: slicePaths,
     slices: entryPatch.slices || prev.slices || null,
     transcript_path: entryPatch.transcript_path ?? prev.transcript_path ?? null,
-    metadata: entryPatch.metadata,
+    metadata: enrichedMetadata,
     cache_bytes: computeContainedDirBytes(realCacheRoot, entryDir)
   };
   manifest.entries[sourceRef] = updated;
@@ -1167,6 +1183,25 @@ function encodeExactFrameRangeSlice(ffmpegPath, srcPath, dstPath, f0, f1, totalF
   }
 }
 
+function rankDownloadedSubtitleFile(fileName) {
+  const lower = fileName.toLowerCase();
+  const isLiveChat = lower.includes('live_chat') ? 1 : 0;
+  const isAuto = /(?:^|[._-])auto(?:[._-]|$)/i.test(lower) ? 1 : 0;
+  const langTier = /\.(?:en|vi)\.(?:vtt|srt)$/i.test(lower)
+    ? 0
+    : (/\.(?:en|vi)[-_][a-z0-9]+\.(?:vtt|srt)$/i.test(lower) ? 1 : 2);
+  return [isLiveChat, isAuto, langTier];
+}
+
+function compareSubtitleFiles(a, b) {
+  const ra = rankDownloadedSubtitleFile(a);
+  const rb = rankDownloadedSubtitleFile(b);
+  for (let i = 0; i < ra.length; i++) {
+    if (ra[i] !== rb[i]) return ra[i] - rb[i];
+  }
+  return a.localeCompare(b);
+}
+
 // Auto-slice transcoded or downloaded media into <= maxSliceBytes segments + ffconcat manifest.
 function autoSliceMediaToCap({
   realCacheRoot,
@@ -1174,6 +1209,7 @@ function autoSliceMediaToCap({
   rawSourcePath,
   isAlreadyInEntryDir,
   windowSpec,
+  windowOffsetMs = 0,
   maxHeight,
   maxSliceBytes,
   ffmpegPath,
@@ -1228,13 +1264,17 @@ function autoSliceMediaToCap({
   }
 
   const candSize = fs.statSync(workingFullPath).size;
+  const baseOffsetMs = Math.max(0, Math.round(Number(windowOffsetMs) || 0));
   if (candSize <= maxSliceBytes) {
     const meta = probeMediaFile(workingFullPath, candSize, ffprobePath, ffmpegPath, { analyzeAudio: true });
+    const sourceWindowMs = { start_ms: baseOffsetMs, end_ms: baseOffsetMs + meta.duration_ms };
     const singleSlice = {
       index: 0,
       path: workingFullPath,
       start_ms: 0,
       end_ms: meta.duration_ms,
+      source_start_ms: baseOffsetMs,
+      source_end_ms: baseOffsetMs + meta.duration_ms,
       duration_ms: meta.duration_ms,
       frame_count: meta.frame_count,
       size_bytes: candSize
@@ -1244,7 +1284,7 @@ function autoSliceMediaToCap({
       concatPath: null,
       slicePaths: [workingFullPath],
       slices: [singleSlice],
-      metadata: { ...meta, slice_count: 1 }
+      metadata: { ...meta, slice_count: 1, window_offset_ms: baseOffsetMs, source_window_ms: sourceWindowMs }
     };
   }
 
@@ -1331,6 +1371,8 @@ function autoSliceMediaToCap({
       path: finalSlicePath,
       start_ms: cursorMs,
       end_ms: nextMs,
+      source_start_ms: baseOffsetMs + cursorMs,
+      source_end_ms: baseOffsetMs + nextMs,
       duration_ms: Math.max(1, nextMs - cursorMs),
       frame_count: sm.frame_count,
       size_bytes: sb
@@ -1364,11 +1406,15 @@ function autoSliceMediaToCap({
     }
   }
 
+  const aggDurationMs = Math.max(1, Math.round(totalDurSec * 1000));
+  const sourceWindowMs = { start_ms: baseOffsetMs, end_ms: baseOffsetMs + aggDurationMs };
   const aggregatedMeta = {
     container_format: workMeta.container_format,
-    duration_ms: Math.max(1, Math.round(totalDurSec * 1000)),
+    duration_ms: aggDurationMs,
     duration_sec: Number(totalDurSec.toFixed(4)),
     video_stream_duration_sec: Number(totalDurSec.toFixed(4)),
+    window_offset_ms: baseOffsetMs,
+    source_window_ms: sourceWindowMs,
     width: workMeta.width,
     height: workMeta.height,
     fps: workMeta.fps,
@@ -1426,6 +1472,8 @@ function runFetchCommand(values) {
   let sourceRef = '';
   let entryDir = '';
   let transcriptPath = null;
+  let rawSubtitleCues = null;
+  let windowOffsetMs = 0;
   const originType = hasUrl ? 'url' : 'local';
   let originLabel = '';
   let sliceResult = null;
@@ -1446,9 +1494,10 @@ function runFetchCommand(values) {
 
       const effStartMs = windowSpec ? windowSpec.startMs : 0;
       const effEndMs = windowSpec ? Math.min(srcMeta.duration_ms, windowSpec.endMs) : srcMeta.duration_ms;
-      if (effEndMs <= effStartMs) {
+      if (effStartMs >= srcMeta.duration_ms || effEndMs <= effStartMs) {
         throw new StudioCliError('INVALID_WINDOW', `Window [${effStartMs}, ${effEndMs}] is outside clip duration (${srcMeta.duration_ms}ms).`, 1);
       }
+      windowOffsetMs = effStartMs;
 
       const salt = `fetch:${windowSpec ? `${effStartMs}-${effEndMs}` : 'full'}:h${maxHeight}:s${maxSliceBytes}`;
       sourceRef = hashFileSourceRef(resolved, salt);
@@ -1456,12 +1505,21 @@ function runFetchCommand(values) {
       fs.rmSync(entryDir, { recursive: true, force: true });
       fs.mkdirSync(entryDir, { recursive: true });
 
+      const stem = resolved.slice(0, resolved.length - path.extname(resolved).length);
+      for (const ext of ['.vtt', '.srt']) {
+        if (fs.existsSync(stem + ext) && fs.statSync(stem + ext).isFile()) {
+          rawSubtitleCues = parseSubtitlesToTranscript(fs.readFileSync(stem + ext, 'utf8'));
+          break;
+        }
+      }
+
       sliceResult = autoSliceMediaToCap({
         realCacheRoot,
         entryDir,
         rawSourcePath: resolved,
         isAlreadyInEntryDir: false,
         windowSpec,
+        windowOffsetMs,
         maxHeight,
         maxSliceBytes,
         ffmpegPath,
@@ -1489,6 +1547,14 @@ function runFetchCommand(values) {
         throw new StudioCliError('FETCH_PROBE_FAILED', 'yt-dlp returned malformed JSON during fetch probe.', 1);
       }
       const remoteDurationSec = Number(ytInfo.duration) || 0;
+      const remoteDurationMs = Math.round(remoteDurationSec * 1000);
+      if (windowSpec && remoteDurationMs > 0 && windowSpec.startMs >= remoteDurationMs) {
+        throw new StudioCliError(
+          'INVALID_WINDOW',
+          `Window start ${windowSpec.startMs}ms is outside remote media duration (${remoteDurationMs}ms).`,
+          1
+        );
+      }
       if (remoteDurationSec > MAX_UNWINDOWED_DURATION_SEC && !windowSpec && !allowFull) {
         throw new StudioCliError(
           'WINDOW_REQUIRED',
@@ -1497,6 +1563,7 @@ function runFetchCommand(values) {
           { duration_sec: remoteDurationSec, max_unwindowed_sec: MAX_UNWINDOWED_DURATION_SEC }
         );
       }
+      windowOffsetMs = windowSpec ? windowSpec.startMs : 0;
 
       sourceRef = crypto
         .createHash('sha256')
@@ -1536,13 +1603,21 @@ function runFetchCommand(values) {
         throw new StudioCliError('FETCH_DOWNLOAD_FAILED', 'yt-dlp exited 0 without producing a media file.', 1);
       }
       const downloadedRawPath = assertCacheContained(realCacheRoot, path.join(entryDir, mediaFile));
-      const subFile = dirFiles.find(f => /\.(vtt|srt)$/i.test(f));
-      if (subFile) {
-        const subFull = assertCacheContained(realCacheRoot, path.join(entryDir, subFile));
-        const cues = parseSubtitlesToTranscript(fs.readFileSync(subFull, 'utf8'));
-        transcriptPath = assertCacheContained(realCacheRoot, path.join(entryDir, 'media.transcript.json'));
-        fs.writeFileSync(transcriptPath, JSON.stringify({ schema_version: 1, cues }, null, 2) + '\n', 'utf8');
-        fs.rmSync(subFull, { force: true });
+      const subFiles = dirFiles.filter(f => /\.(vtt|srt)$/i.test(f)).sort(compareSubtitleFiles);
+      if (subFiles.length > 0) {
+        let chosenCues = [];
+        for (const sf of subFiles) {
+          const subFull = assertCacheContained(realCacheRoot, path.join(entryDir, sf));
+          const parsed = parseSubtitlesToTranscript(fs.readFileSync(subFull, 'utf8'));
+          if (parsed.length > 0 && chosenCues.length === 0) {
+            chosenCues = parsed;
+          }
+        }
+        rawSubtitleCues = chosenCues;
+        for (const sf of subFiles) {
+          const subFull = assertCacheContained(realCacheRoot, path.join(entryDir, sf));
+          fs.rmSync(subFull, { force: true });
+        }
       }
 
       sliceResult = autoSliceMediaToCap({
@@ -1551,6 +1626,7 @@ function runFetchCommand(values) {
         rawSourcePath: downloadedRawPath,
         isAlreadyInEntryDir: true,
         windowSpec,
+        windowOffsetMs,
         maxHeight,
         maxSliceBytes,
         ffmpegPath,
@@ -1558,9 +1634,25 @@ function runFetchCommand(values) {
       });
     }
 
+    const clipStartMs = windowOffsetMs;
+    const clipEndMs = clipStartMs + sliceResult.metadata.duration_ms;
+    const sourceWindowMs = { start_ms: clipStartMs, end_ms: clipEndMs };
+
+    if (Array.isArray(rawSubtitleCues)) {
+      const filteredCues = rawSubtitleCues.filter(cue => cue.end_ms > clipStartMs && cue.start_ms < clipEndMs);
+      transcriptPath = assertCacheContained(realCacheRoot, path.join(entryDir, 'media.transcript.json'));
+      fs.writeFileSync(
+        transcriptPath,
+        JSON.stringify({ schema_version: 1, source_window_ms: sourceWindowMs, cues: filteredCues }, null, 2) + '\n',
+        'utf8'
+      );
+    }
+
     registerMediaInCache(realCacheRoot, sourceRef, {
       origin_type: originType,
       origin: originLabel,
+      window_offset_ms: clipStartMs,
+      source_window_ms: sourceWindowMs,
       media_path: sliceResult.primaryMediaPath,
       concat_path: sliceResult.concatPath,
       slice_paths: sliceResult.slicePaths,
@@ -1591,6 +1683,8 @@ function runFetchCommand(values) {
     payload: {
       ok: true,
       source_ref: sourceRef,
+      window_offset_ms: sliceResult.metadata.window_offset_ms,
+      source_window_ms: sliceResult.metadata.source_window_ms,
       media_path: sliceResult.primaryMediaPath,
       concat_path: sliceResult.concatPath,
       slice_paths: sliceResult.slicePaths,
@@ -1682,16 +1776,31 @@ async function runViewCommand(values) {
     throw new StudioCliError('CORRUPT_OR_UNREADABLE_MEDIA', `Cached media missing for source_ref '${entry.source_ref}'.`, 1);
   }
 
-  let totalStartMs = 0;
-  let totalEndMs = meta.duration_ms;
+  const clipStartMs = Math.max(0, Math.round(Number(entry.window_offset_ms ?? meta.window_offset_ms ?? 0) || 0));
+  const totalDurationMs = meta.duration_ms;
+  const clipEndMs = clipStartMs + totalDurationMs;
+
+  let totalStartMs = clipStartMs;
+  let totalEndMs = clipEndMs;
   try {
     if (values.start !== undefined) totalStartMs = parseTimestampMs(values.start, 'ms');
-    if (values.end !== undefined) totalEndMs = Math.min(meta.duration_ms, parseTimestampMs(values.end, 'ms'));
+    if (values.end !== undefined) totalEndMs = parseTimestampMs(values.end, 'ms');
   } catch (err) {
     throw new StudioCliError('INVALID_WINDOW', err.message, 1);
   }
-  if (!Number.isFinite(totalStartMs) || !Number.isFinite(totalEndMs) || totalStartMs < 0 || totalEndMs <= totalStartMs) {
-    throw new StudioCliError('INVALID_WINDOW', `Invalid view window [${totalStartMs}, ${totalEndMs}].`, 1);
+  if (
+    !Number.isFinite(totalStartMs) ||
+    !Number.isFinite(totalEndMs) ||
+    totalStartMs < clipStartMs ||
+    totalEndMs > clipEndMs ||
+    totalEndMs <= totalStartMs
+  ) {
+    throw new StudioCliError(
+      'INVALID_WINDOW',
+      `Invalid view window [${totalStartMs}, ${totalEndMs}] outside cached source range [${clipStartMs}, ${clipEndMs}].`,
+      1,
+      { source_window_ms: { start_ms: clipStartMs, end_ms: clipEndMs } }
+    );
   }
 
   let pageStartMs = totalStartMs;
@@ -1726,10 +1835,12 @@ async function runViewCommand(values) {
   }
 
   const nextCursor = pageEndMs < totalEndMs ? Math.round(pageEndMs) : null;
+  const localPageStartMs = pageStartMs - clipStartMs;
+  const localPageEndMs = pageEndMs - clipStartMs;
   const windowMs = pageEndMs - pageStartMs;
   const windowSec = windowMs / 1000;
   const sourceFps = meta.fps > 0 ? meta.fps : 24;
-  const availableFrames = Math.max(1, countFramesInHalfOpenWindow(meta.frame_count || 1, sourceFps, pageStartMs, pageEndMs));
+  const availableFrames = Math.max(1, countFramesInHalfOpenWindow(meta.frame_count || 1, sourceFps, localPageStartMs, localPageEndMs));
 
   let effectiveFps = 0;
   let shortClipSparseOverride = false;
@@ -1819,8 +1930,8 @@ async function runViewCommand(values) {
     ffmpegPath,
     resolvedInput.inputArgs,
     clipSlicePath,
-    pageStartMs,
-    pageEndMs,
+    localPageStartMs,
+    localPageEndMs,
     Math.min(meta.height || 720, 720),
     meta.height || 720,
     meta.has_audio_stream
@@ -1851,7 +1962,7 @@ async function runViewCommand(values) {
     const rawWindowFrames = await decodeWindowFramesRgb24Stream(
       ffmpegPath,
       resolvedInput.inputArgs,
-      pageStartMs,
+      localPageStartMs,
       windowMs,
       viewW,
       viewH,
@@ -1875,7 +1986,7 @@ async function runViewCommand(values) {
     const sampledRaw = await decodeWindowFramesRgb24Stream(
       ffmpegPath,
       resolvedInput.inputArgs,
-      pageStartMs,
+      localPageStartMs,
       windowMs,
       viewW,
       viewH,
@@ -1929,6 +2040,8 @@ async function runViewCommand(values) {
       ok: true,
       source_ref: entry.source_ref,
       mode,
+      window_offset_ms: clipStartMs,
+      source_window_ms: { start_ms: clipStartMs, end_ms: clipEndMs },
       window_ms: { start_ms: pageStartMs, end_ms: pageEndMs, duration_ms: windowMs },
       total_window_ms: { start_ms: totalStartMs, end_ms: totalEndMs },
       effective_fps: Number(effectiveFps.toFixed(6)),
@@ -2010,6 +2123,7 @@ async function runMotionMeasureCommand(values) {
   let dstH = Math.max(2, Math.round((srcH * dstW) / srcW));
   if (dstH % 2 !== 0) dstH--;
 
+  const clipStartMs = Math.max(0, Math.round(Number(entry.window_offset_ms ?? meta.window_offset_ms ?? 0) || 0));
   const frameBytes = dstW * dstH * 3;
   const expectedFrames = meta.nb_frames_known && Number.isInteger(meta.frame_count) ? meta.frame_count : null;
   const acc = createMotionAccumulator({
@@ -2018,6 +2132,7 @@ async function runMotionMeasureCommand(values) {
     srcWidth: srcW,
     srcHeight: srcH,
     fps: meta.fps || 24,
+    windowOffsetMs: clipStartMs,
     profile,
     ignoreRect,
     expectedFrames,
@@ -2070,8 +2185,8 @@ async function runMotionMeasureCommand(values) {
     fs.mkdirSync(motionDir, { recursive: true });
     for (let i = 0; i < Math.min(maxAnomalies, report.anomaly_pairs.length); i++) {
       const pair = report.anomaly_pairs[i];
-      const leftTs = formatTimestampMs(Math.round((pair.from_frame * 1000) / (meta.fps || 24)));
-      const rightTs = formatTimestampMs(Math.round((pair.to_frame * 1000) / (meta.fps || 24)));
+      const leftTs = formatTimestampMs(clipStartMs + Math.round((pair.from_frame * 1000) / (meta.fps || 24)));
+      const rightTs = formatTimestampMs(clipStartMs + Math.round((pair.to_frame * 1000) / (meta.fps || 24)));
       const leftLabel = `F${pair.from_frame} ${leftTs}`;
       const rightLabel = `F${pair.to_frame} ${rightTs} MAD=${pair.mad}`;
       const composed = composeAnomalyPairRgba(pair.leftRgb, pair.rightRgb, dstW, dstH, leftLabel, rightLabel);
@@ -2109,6 +2224,8 @@ async function runMotionMeasureCommand(values) {
       ok: !failedGate,
       ...(failedGate ? { error_code: 'MOTION_ANOMALY_FLAGGED', message: 'Motion anomalies detected with --fail-on-anomaly.' } : {}),
       source_ref: entry.source_ref,
+      window_offset_ms: clipStartMs,
+      source_window_ms: { start_ms: clipStartMs, end_ms: clipStartMs + (Number(meta.duration_ms) || 0) },
       analysis_dimensions: { width: dstW, height: dstH },
       ignore_rect: ignoreRect,
       ...report,
