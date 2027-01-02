@@ -34,10 +34,10 @@ Never let a single agent silently solo a `Point >= 2` feature or project. Follow
 5. **Full-Chain Sync & Manual-Only `clean-evidence`:** Keep `PROJECT.md <-> STYLE_ANCHOR.md <-> 01..06 <-> registry.yaml <-> data/ <-> Code <-> MOC.md <-> GitHub` synced. Never run `clean-evidence` autonomously — only when the Director explicitly asks to clean `.agent-runs/` evidence/junk (`prune-qc --approved` is the separate G4 cleanup for approved asset `qc_evidence/`).
 6. **Local-Scout-First, Testing Cap & Evidence Honesty:** Run [`workflows/context-scout.md`](workflows/context-scout.md) (`Tier 0`: `local-scout.mjs`) before broad reads; only call `read_file(StartLine, EndLine)` on verified targets. Run targeted tests for changed paths once (full suite once at completion for `Point >= 2`) — never re-run passing tests, run unrequested benchmarks, or edit out of scope. Never claim visual/feel verification without real execution.
 
-## 3. Need-Driven Skill Selection (`15` General + `11` Roles + `16` Workflows + Project/Lab Specialists)
+## 3. Need-Driven Skill Selection (`16` General + `11` Roles + `17` Workflows + Project/Lab Specialists)
 
 Read [`skills/README.md`](skills/README.md) on demand (zero bulk-loading):
-- **General (`skills/general/README.md`):** `guardrails`, `critical-design-research`, `sync`, `taste`, `clarify`, `design-system`, `modular-asset-gen`, `character-gen`, `git`, `mr`, `adversarial-review`, `hygiene`, `cli-bridge`, `context-scout`, `clean-evidence` *(manual-only)*.
+- **General (`skills/general/README.md`):** `guardrails`, `critical-design-research`, `sync`, `taste`, `clarify`, `design-system`, `modular-asset-gen`, `character-gen`, `git`, `mr`, `adversarial-review`, `hygiene`, `cli-bridge`, `video-understanding` *(opt-in via [`workflows/video-research-and-motion-qa.md`](workflows/video-research-and-motion-qa.md))*, `context-scout`, `clean-evidence` *(manual-only)*.
 - **Roles (`skills/roles/README.md`):** `producer`, `research`, `narrative`, `designer`, `balance`, `level`, `art-audio`, `art-qa`, `architect`, `engineer`, `qa`.
 - **3-Tier Specialist Guides (`workflows/task-workflow-research.md`):** Resolve `Project -> Lab -> Studio` (`SKILL.md <= 150` lines indexing 8-part `references/<topic>.md`).
 
