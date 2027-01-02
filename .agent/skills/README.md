@@ -2,7 +2,7 @@
 
 **Version:** `2.4.0` | **Released:** `2027-01-01`
 
-Fast-scan navigation map for all studio skills and tactical workflows (`16` workflows) across Claude Code, Gemini/Antigravity, and GPT/Codex. Read only the `1–4` skills/workflows matched to the active task and open your reply with `Matched Skills & Workflows: [...]`.
+Fast-scan navigation map for all studio skills and tactical workflows (`17` workflows) across Claude Code, Gemini/Antigravity, and GPT/Codex. Read only the `1–4` skills/workflows matched to the active task and open your reply with `Matched Skills & Workflows: [...]`.
 
 ## 3-Cluster Composition Formula
 
@@ -12,7 +12,7 @@ Active Task Skills = [General Rules Touched] + [Active Studio Role(s)] + [Projec
 
 | Cluster | Path | Purpose | Roadmap |
 |---|---|---|---|
-| **1. General (`15`)** | `general/*` | Universal rules enforced across **every** role whenever touching that activity | [general/README.md](general/README.md) |
+| **1. General (`16`)** | `general/*` | Universal rules enforced across **every** role whenever touching that activity | [general/README.md](general/README.md) |
 | **2. Roles (`11`)** | `roles/*` | Department playbooks (`01..06`, Code, Artist QA, Code/GDD QA, Research, Producer) | [roles/README.md](roles/README.md) |
 | **3. Specialist** | `Projects/<game>/.agent/skills/*` | Per-game Engine & Genre skills isolated inside each game repo | `Projects/<game>/.agent/skills/README.md` |
 
@@ -41,6 +41,7 @@ flowchart LR
 - **Fresh-session independent MR review, auto-merge & `3–4x` circuit-breaker** -> [`general/adversarial-review`](general/adversarial-review/SKILL.md)
 - **1-line code comments, `lexical_guard:`, `data/` tables & skill purity** -> [`general/hygiene`](general/hygiene/SKILL.md)
 - **MCP tools & deterministic JSON CLI bridges** -> [`general/cli-bridge`](general/cli-bridge/SKILL.md)
+- **Opt-in multimodal video understanding (`Sparse -> Dense` + audio honesty) & motion/turntable/clip QA** -> [`general/video-understanding`](general/video-understanding/SKILL.md) (`node .agent/tools/video-understand.mjs`, [`workflows/video-research-and-motion-qa.md`](../workflows/video-research-and-motion-qa.md))
 - **Local-Scout-First surgical retrieval (`Tier 0`)** -> [`general/context-scout`](general/context-scout/SKILL.md)
 - **Manual-only `.agent-runs/` evidence cleanup (Director-triggered only)** -> [`general/clean-evidence`](general/clean-evidence/SKILL.md)
 - **Single-chat `Producer-Reducer` Showrunner, Dynamic Review Council & `Point 1–5` dispatch** -> [`roles/producer`](roles/producer/SKILL.md) ([`workflows/model-routing.md`](../workflows/model-routing.md), [`workflows/parallel-dispatch.md`](../workflows/parallel-dispatch.md), [`workflows/task-workflow-research.md`](../workflows/task-workflow-research.md))

@@ -1,6 +1,6 @@
 # General Skills Cluster — Roadmap
 
-**Version:** `2.3.0` | **Released:** `2027-01-01`
+**Version:** `2.4.0` | **Released:** `2027-01-02`
 
 Universal rules that apply **regardless of which Studio Role you hold**. Load only the general skill(s) matching the active operation.
 
@@ -8,11 +8,11 @@ Universal rules that apply **regardless of which Studio Role you hold**. Load on
 
 ```mermaid
 flowchart LR
-    Start["Start / Orient (guardrails, taste, clarify, critical-design-research, context-scout)"] --> Work["Execute Work (design-system, modular-asset-gen, character-gen, hygiene, cli-bridge, sync)"]
+    Start["Start / Orient (guardrails, taste, clarify, critical-design-research, context-scout)"] --> Work["Execute Work (design-system, modular-asset-gen, character-gen, hygiene, cli-bridge, video-understanding, sync)"]
     Work --> Close["Review, Merge & Manual Clean (sync, git, mr, adversarial-review, clean-evidence)"]
 ```
 
-## Catalog (`15` Skills)
+## Catalog (`16` Skills)
 
 | Skill | Version | Trigger — Load When... | Companion Tool / Workflow |
 |---|---|---|---|
@@ -31,3 +31,4 @@ flowchart LR
 | [`cli-bridge`](cli-bridge/SKILL.md) | `1.0.0` | Calling project MCPs or bridging GUI DCC/profiling apps via JSON CLI | `gh-studio.mjs` |
 | [`context-scout`](context-scout/SKILL.md) | `1.0.0` | Orienting on repos, searching features/bugs, tracing `registry.yaml` contracts, or building packets | `local-scout.mjs` & [`workflows/context-scout.md`](../../workflows/context-scout.md) |
 | [`clean-evidence`](clean-evidence/SKILL.md) | `1.0.0` | **Manual-only:** Director explicitly asks to prune `.agent-runs/` evidence/junk (`--dry-run` -> `--apply`) | `clean-evidence.mjs` |
+| [`video-understanding`](video-understanding/SKILL.md) | `1.0.0` | **Opt-in:** Inspecting video tutorials (`Sparse -> Dense` + audio honesty) or auditing turntable/rig/loop/gameplay motion clips | `video-understand.mjs` & [`workflows/video-research-and-motion-qa.md`](../../workflows/video-research-and-motion-qa.md) |
