@@ -50,11 +50,11 @@ Use when extracting 3D viewport workflows, modifier/shader setups, rigging steps
 2. Slices are stored under `<workspace>/.cache/video-understand/` (`<= 720p`, `<= 85 MB`, audio preserved, auto-evicted past `5-day` TTL or `4.0 GB` LRU ceiling). Record the returned SHA-256 `source_ref` and reuse it for all subsequent calls.
 
 ### Stage 3 — `Sparse -> Dense` Synchronized `frames + audio` Inspection
-1. **Overview (`sparse`):** Map sequence structure (`<= 0.2 fps` for `>= 40s` targeting `8–12` frames; auto short-clip override `< 40s`; `<= 600` frames per window, paginating via `--cursor`):
+1. **Overview (`sparse`):** Map sequence structure (`<= 0.2 fps` for `>= 40s` targeting `8–12` frames; auto short-clip override `< 40s`; `<= 600` frames per window, paginating via `--page-ms <ms> [--cursor <ms>]` and `next_cursor`):
    ```bash
-   node .agent/tools/video-understand.mjs view --source-ref "<source_ref>" --mode sparse --json
+   node .agent/tools/video-understand.mjs view --source-ref "<source_ref>" --mode sparse --page-ms 300000 --json
    ```
-2. **Zoom (`dense`):** Inspect key actions and UI parameters at `2–24 fps`:
+2. **Zoom (`dense`):** Inspect key actions and UI parameters at `2–24 fps` (pass `--page-ms <ms> [--cursor <ms>]` when paging dense windows):
    ```bash
    node .agent/tools/video-understand.mjs view \
      --source-ref "<source_ref>" \

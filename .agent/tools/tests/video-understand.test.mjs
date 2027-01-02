@@ -62,12 +62,68 @@ function invokeCli(args, envOverrides = {}) {
   return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '', json };
 }
 
-function buildNativeYtDlpStub(binDir, logFilePath) {
+function csharpWin32QuoteMethod() {
+  return `  static string Quote(string arg) {
+    if (arg.Length > 0 && arg.IndexOfAny(new char[] { ' ', '\\t', '\\n', '\\v', '\\"' }) == -1) return arg;
+    var q = new StringBuilder();
+    q.Append('\\"');
+    for (int i = 0; i < arg.Length; i++) {
+      int bs = 0;
+      while (i < arg.Length && arg[i] == '\\\\') { bs++; i++; }
+      if (i == arg.Length) { q.Append('\\\\', bs * 2); break; }
+      if (arg[i] == '\\"') { q.Append('\\\\', bs * 2 + 1); q.Append('\\"'); }
+      else { q.Append('\\\\', bs); q.Append(arg[i]); }
+    }
+    q.Append('\\"');
+    return q.ToString();
+  }`;
+}
+
+function buildNativeExeForwarder(binDir, exeBaseName, targetExePath) {
+  if (process.platform === 'win32') {
+    const cscPath = 'C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe';
+    const csPath = path.join(binDir, `Fwd_${exeBaseName}.cs`);
+    const outExe = path.join(binDir, `${exeBaseName}.exe`);
+    const csCode = `using System;
+using System.Diagnostics;
+using System.Text;
+class Program {
+${csharpWin32QuoteMethod()}
+  static int Main(string[] args) {
+    var sb = new StringBuilder();
+    foreach (var a in args) {
+      if (sb.Length > 0) sb.Append(" ");
+      sb.Append(Quote(a));
+    }
+    var psi = new ProcessStartInfo(${JSON.stringify(targetExePath)}, sb.ToString());
+    psi.UseShellExecute = false;
+    var p = Process.Start(psi);
+    p.WaitForExit();
+    return p.ExitCode;
+  }
+}`;
+    fs.writeFileSync(csPath, csCode, 'utf8');
+    const comp = spawnSync(cscPath, ['/nologo', `/out:${outExe}`, csPath], {
+      shell: false,
+      encoding: 'utf8',
+      windowsHide: true
+    });
+    assert.equal(comp.status, 0, `csc forwarder compile failed: ${comp.stdout} ${comp.stderr}`);
+    fs.rmSync(csPath, { force: true });
+    return outExe;
+  }
+  const linkPath = path.join(binDir, exeBaseName);
+  fs.symlinkSync(targetExePath, linkPath);
+  return linkPath;
+}
+
+function buildNativeYtDlpStub(binDir, logFilePath, sampleMp4SourcePath = '') {
   const logicPath = path.join(binDir, 'yt-dlp-stub-logic.mjs');
   const logicSource = `import fs from 'node:fs';
 import path from 'node:path';
 const args = process.argv.slice(2);
 const logFile = ${JSON.stringify(logFilePath)};
+const sampleSource = ${JSON.stringify(sampleMp4SourcePath)};
 const prev = fs.existsSync(logFile) ? JSON.parse(fs.readFileSync(logFile, 'utf8')) : [];
 prev.push(args);
 fs.writeFileSync(logFile, JSON.stringify(prev, null, 2));
@@ -80,7 +136,8 @@ const target = dashIdx !== -1 ? args[dashIdx + 1] : '';
 if (args.includes('--dump-single-json')) {
   const isLong = target.includes('long1201');
   const isExact1200 = target.includes('exact1200');
-  const dur = isLong ? 1201 : (isExact1200 ? 1200 : 95);
+  const isOversizedDl = target.includes('oversized_dl');
+  const dur = isLong ? 1201 : (isExact1200 ? 1200 : (isOversizedDl ? 3 : 95));
   const payload = {
     id: 'stub123',
     title: 'Shader Graph & Rim Lighting Tutorial',
@@ -95,7 +152,7 @@ if (args.includes('--dump-single-json')) {
   process.exit(0);
 }
 const outIdx = args.indexOf('-o');
-if (outIdx !== -1 && args.includes('--write-auto-subs')) {
+if (outIdx !== -1 && args.includes('--skip-download') && args.includes('--write-auto-subs')) {
   const tpl = args[outIdx + 1];
   const vttPath = tpl.replace('%(ext)s', 'en.vtt');
   const vtt = [
@@ -112,6 +169,20 @@ if (outIdx !== -1 && args.includes('--write-auto-subs')) {
   fs.writeFileSync(vttPath, vtt, 'utf8');
   process.exit(0);
 }
+if (outIdx !== -1 && !args.includes('--skip-download')) {
+  const tpl = args[outIdx + 1];
+  fs.mkdirSync(path.dirname(tpl), { recursive: true });
+  if (target.includes('fail_midway')) {
+    fs.writeFileSync(tpl.replace('%(ext)s', 'mp4.part'), 'partial-broken-download');
+    process.stderr.write('ERROR: simulated network drop\\n');
+    process.exit(1);
+  }
+  if (sampleSource && fs.existsSync(sampleSource)) {
+    fs.copyFileSync(sampleSource, tpl.replace('%(ext)s', 'mp4'));
+    fs.writeFileSync(tpl.replace('%(ext)s', 'en.vtt'), 'WEBVTT\\n\\n00:00:00.200 --> 00:00:02.500\\nDownloaded slice cue\\n', 'utf8');
+    process.exit(0);
+  }
+}
 process.exit(0);
 `;
   fs.writeFileSync(logicPath, logicSource, 'utf8');
@@ -124,9 +195,7 @@ process.exit(0);
 using System.Diagnostics;
 using System.Text;
 class Program {
-  static string Quote(string s) {
-    return "\\"" + s.Replace("\\\\", "\\\\\\\\").Replace("\\"", "\\\\\\"") + "\\"";
-  }
+${csharpWin32QuoteMethod()}
   static int Main(string[] args) {
     var sb = new StringBuilder();
     sb.Append(Quote(${JSON.stringify(logicPath)}));
@@ -159,6 +228,8 @@ test('Category 1: Binary resolution overrides, info/doctor status & CLI exit cod
 
   const helpRes = invokeCli(['--help']);
   assert.equal(helpRes.status, 0);
+  assert.equal(helpRes.stdout.includes('--page-ms <ms>'), true);
+  assert.equal(helpRes.stdout.includes('--cursor <ms>'), true);
 
   const badUsage = invokeCli(['unknown-subcmd', '--json'], { STUDIO_VIDEO_CACHE_DIR: cacheDir });
   assert.equal(badUsage.status, 2);
@@ -483,6 +554,15 @@ test('Category 5: view 600 vs 601 cap, sparse >=40s vs <40s, contact sheet RGBA 
   );
   assert.equal(over601.status, 1);
   assert.equal(over601.json?.error_code, 'FRAME_WINDOW_EXCEEDED');
+  assert.equal(over601.json?.message.includes('--page-ms'), true);
+  assert.equal(over601.json?.message.includes('--cursor'), true);
+
+  const viewSliceCapFail = invokeCli(
+    ['view', '--bin-dir', REAL_BIN_DIR, '--source-ref', ref45, '--mode', 'sparse', '--max-slice-mb', '0.001', '--json'],
+    { STUDIO_VIDEO_CACHE_DIR: cacheDir }
+  );
+  assert.equal(viewSliceCapFail.status, 1);
+  assert.equal(viewSliceCapFail.json?.error_code, 'SLICE_CAP_EXCEEDED');
 
   const allTimestamps = [];
   const cursorsSeen = [];
@@ -723,4 +803,124 @@ test('Category 6: mock-media defects (none/pop/freeze/loop-seam), zero-baseline 
   } else {
     assert.equal(fs.statSync(WORKSPACE_DEFAULT_CACHE).mtimeMs, PRE_CACHE_MTIME);
   }
+});
+
+test('Category 7: Multi-slice fetch (--input & --url) across metadata/view/motion-measure & zero-orphan cache hygiene', t => {
+  const multiCacheDir = makeTempDir(t, 'vu-cat7-multicache-');
+  const cleanCacheDir = makeTempDir(t, 'vu-cat7-cleancache-');
+  const workDir = makeTempDir(t, 'vu-cat7-work-');
+  const hybridBinDir = makeTempDir(t, 'vu-cat7-hybridbin-');
+  const ext = process.platform === 'win32' ? '.exe' : '';
+
+  buildNativeExeForwarder(hybridBinDir, 'ffmpeg', path.join(REAL_BIN_DIR, `ffmpeg${ext}`));
+  buildNativeExeForwarder(hybridBinDir, 'ffprobe', path.join(REAL_BIN_DIR, `ffprobe${ext}`));
+
+  const freezeSrcPath = path.join(workDir, 'freeze_src.mp4');
+  const freezeGen = invokeCli(
+    ['mock-media', '--bin-dir', REAL_BIN_DIR, '--out', freezeSrcPath, '--inject', 'freeze', '--json'],
+    { STUDIO_VIDEO_CACHE_DIR: multiCacheDir }
+  );
+  assert.equal(freezeGen.status, 0, freezeGen.stderr);
+
+  buildNativeYtDlpStub(hybridBinDir, path.join(hybridBinDir, 'yt-log.json'), freezeSrcPath);
+
+  const multiInputFetch = invokeCli(
+    ['fetch', '--bin-dir', REAL_BIN_DIR, '--input', freezeSrcPath, '--max-slice-mb', '0.0724', '--window', '00:00-00:03', '--json'],
+    { STUDIO_VIDEO_CACHE_DIR: multiCacheDir }
+  );
+  assert.equal(multiInputFetch.status, 0, multiInputFetch.stderr);
+  assert.equal(multiInputFetch.json?.ok, true);
+  assert.equal(multiInputFetch.json?.slice_paths.length >= 2, true);
+  assert.equal(multiInputFetch.json?.slices.length, multiInputFetch.json?.slice_paths.length);
+  assert.equal(Boolean(multiInputFetch.json?.concat_path && fs.existsSync(multiInputFetch.json.concat_path)), true);
+  for (const sp of multiInputFetch.json.slice_paths) {
+    const sb = fs.statSync(sp).size;
+    assert.equal(sb <= 72_400, true, `Expected slice ${sp} (${sb}B) <= 72400B`);
+  }
+  assert.equal(multiInputFetch.json?.metadata.duration_ms >= 2900, true);
+  assert.equal(multiInputFetch.json?.metadata.frame_count, 72);
+  assert.equal(multiInputFetch.json?.metadata.audio_state, 'HAS_ACTIVE_AUDIO');
+
+  const multiMotion = invokeCli(
+    ['motion-measure', '--bin-dir', REAL_BIN_DIR, '--source-ref', multiInputFetch.json.source_ref, '--json'],
+    { STUDIO_VIDEO_CACHE_DIR: multiCacheDir }
+  );
+  assert.equal(multiMotion.status, 0, multiMotion.stderr);
+  assert.equal(multiMotion.json?.decoded_frames, 72);
+  assert.equal(multiMotion.json?.verdict, 'ANOMALY_FLAGGED');
+  assert.equal(multiMotion.json?.pop_spikes.length, 0);
+  assert.equal(multiMotion.json?.frozen_spans.length, 1);
+  assert.equal(multiMotion.json?.frozen_spans[0].start_frame, 48);
+  assert.equal(multiMotion.json?.frozen_spans[0].end_frame, 53);
+
+  const secondSliceView = invokeCli(
+    ['view', '--bin-dir', REAL_BIN_DIR, '--source-ref', multiInputFetch.json.source_ref, '--start', '2000', '--end', '2800', '--mode', 'dense', '--fps', '4', '--json'],
+    { STUDIO_VIDEO_CACHE_DIR: multiCacheDir }
+  );
+  assert.equal(secondSliceView.status, 0, secondSliceView.stderr);
+  assert.equal(secondSliceView.json?.ok, true);
+  assert.equal(fs.existsSync(secondSliceView.json.clip_slice_path), true);
+  assert.equal(fs.existsSync(secondSliceView.json.contact_sheet_path), true);
+
+  const multiUrlFetch = invokeCli(
+    ['fetch', '--bin-dir', hybridBinDir, '--url', 'https://example.com/watch?v=oversized_dl', '--max-slice-mb', '0.0724', '--json'],
+    { STUDIO_VIDEO_CACHE_DIR: multiCacheDir }
+  );
+  assert.equal(multiUrlFetch.status, 0, multiUrlFetch.stderr);
+  assert.equal(multiUrlFetch.json?.slice_paths.length >= 2, true);
+  assert.equal(multiUrlFetch.json?.metadata.frame_count, 72);
+  for (const sp of multiUrlFetch.json.slice_paths) {
+    assert.equal(fs.statSync(sp).size <= 72_400, true);
+  }
+  const multiUrlMotion = invokeCli(
+    ['motion-measure', '--bin-dir', REAL_BIN_DIR, '--source-ref', multiUrlFetch.json.source_ref, '--json'],
+    { STUDIO_VIDEO_CACHE_DIR: multiCacheDir }
+  );
+  assert.equal(multiUrlMotion.status, 0, multiUrlMotion.stderr);
+  assert.equal(multiUrlMotion.json?.decoded_frames, 72);
+  assert.equal(multiUrlMotion.json?.frozen_spans[0]?.start_frame, 48);
+
+  const noOutMock = invokeCli(
+    ['mock-media', '--bin-dir', REAL_BIN_DIR, '--duration', '1.0', '--fps', '12', '--inject', 'none', '--json'],
+    { STUDIO_VIDEO_CACHE_DIR: cleanCacheDir }
+  );
+  assert.equal(noOutMock.status, 0, noOutMock.stderr);
+  assert.equal(fs.existsSync(path.join(cleanCacheDir, 'mock')), false);
+  assert.equal(noOutMock.json?.path.includes(noOutMock.json.source_ref), true);
+
+  const failedUrlFetch = invokeCli(
+    ['fetch', '--bin-dir', hybridBinDir, '--url', 'https://example.com/watch?v=fail_midway', '--json'],
+    { STUDIO_VIDEO_CACHE_DIR: cleanCacheDir }
+  );
+  assert.equal(failedUrlFetch.status, 1);
+
+  const failedCapFetch = invokeCli(
+    ['fetch', '--bin-dir', REAL_BIN_DIR, '--input', freezeSrcPath, '--max-slice-mb', '0.0005', '--json'],
+    { STUDIO_VIDEO_CACHE_DIR: cleanCacheDir }
+  );
+  assert.equal(failedCapFetch.status, 1);
+  assert.equal(failedCapFetch.json?.error_code, 'SLICE_CAP_EXCEEDED');
+
+  const statusAfterFails = invokeCli(['cache', 'status', '--json'], { STUDIO_VIDEO_CACHE_DIR: cleanCacheDir });
+  assert.equal(statusAfterFails.status, 0);
+  assert.equal(statusAfterFails.json?.entries_count, 1);
+  assert.equal(statusAfterFails.json?.orphan_count, 0);
+  assert.equal(statusAfterFails.json?.orphan_bytes, 0);
+
+  fs.mkdirSync(path.join(cleanCacheDir, 'stray_orphan_dir'), { recursive: true });
+  fs.writeFileSync(path.join(cleanCacheDir, 'stray_orphan_dir', 'leak.mp4'), Buffer.alloc(2048, 1));
+  const statusWithOrphan = invokeCli(['cache', 'status', '--json'], { STUDIO_VIDEO_CACHE_DIR: cleanCacheDir });
+  assert.equal(statusWithOrphan.json?.orphan_count, 1);
+  assert.equal(statusWithOrphan.json?.orphan_bytes, 2048);
+
+  const pruneAllClean = invokeCli(['cache', 'prune', '--all', '--json'], { STUDIO_VIDEO_CACHE_DIR: cleanCacheDir });
+  assert.equal(pruneAllClean.status, 0);
+  assert.equal(pruneAllClean.json?.remaining_entries, 0);
+  assert.equal(pruneAllClean.json?.remaining_bytes, 0);
+
+  const remainingTopItems = fs.readdirSync(cleanCacheDir, { withFileTypes: true });
+  const remainingSubdirs = remainingTopItems.filter(d => d.isDirectory());
+  assert.equal(remainingSubdirs.length, 0);
+  const remainingMp4s = remainingTopItems.filter(d => /\.mp4$/i.test(d.name));
+  assert.equal(remainingMp4s.length, 0);
 });

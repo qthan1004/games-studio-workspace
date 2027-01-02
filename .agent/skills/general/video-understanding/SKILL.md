@@ -22,7 +22,7 @@ Invoke this skill **on demand** only when a task inspects video tutorials or mot
 | Intent | Entry Command Sequence | Sampling & Budget Discipline |
 |---|---|---|
 | **1. Local Clip Overview** | `metadata` -> `view --mode sparse` | `<= 0.2 fps` for clips `>= 40s` (`8–12` frames); auto short-clip override for `< 40s`; `<= 600` frames/window. |
-| **2. Targeted `[start, end]` Inspection** | Reuse `source_ref` -> `view --mode dense` | Narrow `--start`..`--end` at `2–24 fps`; paginate strictly via `--cursor` (`next_cursor`). |
+| **2. Targeted `[start, end]` Inspection** | Reuse `source_ref` -> `view --mode dense` | Narrow `--start`..`--end` at `2–24 fps`; paginate strictly via `--page-ms <ms> [--cursor <ms>]` (`next_cursor`). |
 | **3. External Technical Tutorial Extraction** | Text docs first -> `prefilter` -> `fetch --window` -> `Sparse -> Dense` `view` | `0` video bytes during `prefilter`; surgical `--window MM:SS-MM:SS` (`<= 720p`, `<= 85 MB`, required `> 20 min`). |
 | **4. Motion / Turntable / Loop / Gameplay QA** | `metadata` -> `motion-measure --profile <p>` -> dense `view` | Profiles: `general`, `turntable`, `rig-test`, `loop`, `gameplay` + `anomaly_pair_*.png` verification. |
 
@@ -38,13 +38,13 @@ Invoke this skill **on demand** only when a task inspects video tutorials or mot
 3. **`prefilter`**: Queries URL or `ytsearchN:` metadata (`title`, `duration_sec`, `chapters[]`) and `.vtt/.srt` -> `.transcript.json` (`subtitle_status: human_cc | auto_cc | none` + keyword `[start, end]` hits) while downloading **`0` video bytes**.
 4. **`fetch`**: Downloads or slices `--url` / `--input` over `--window MM:SS-MM:SS` (mandatory when `duration_sec > 1200` / `20 min` unless `--allow-full`), enforcing `<= 720p`, `<= 85 MB` per slice, preserved audio, and automatic `5-day` TTL / `4.0 GB` cache eviction.
 5. **`metadata`**: Registers a local `.mp4`/`.webm` into `manifest.json` (`source_ref`), probing `duration_ms`, `width`, `height`, `fps`, `frame_count`, `size_mb`, `audio_state`, and `active_audio_ratio` once via `ffprobe` + `silencedetect`/`volumedetect`.
-6. **`view`**: Extracts window `[--start, --end]` for `--source-ref` in `--mode sparse` or `--mode dense` (with `--cursor` pagination and optional `--extract-frames`), emitting `clip_slice_path` (`<= 85 MB`), `MM:SS.mmm`-stamped `contact_sheet_path`, `frame_paths[]`, `audio_state`, `transcript_excerpt[]`, and `next_cursor`.
+6. **`view`**: Extracts window `[--start, --end]` for `--source-ref` in `--mode sparse` or `--mode dense` (bounded via `--page-ms <ms> [--cursor <ms>]` pagination and optional `--extract-frames`), emitting `clip_slice_path` (`<= 85 MB`), `MM:SS.mmm`-stamped `contact_sheet_path`, `frame_paths[]`, `audio_state`, `transcript_excerpt[]`, and `next_cursor`.
 7. **`motion-measure`**: Pipes raw frames through `ffmpeg` under `--profile general|turntable|rig-test|loop|gameplay`, measuring frame-to-frame luminance/pixel deltas (`MAD`, `p95`) to flag `frozen_spans`, `pop_spikes`, `loop_seam_delta`, and `foreground_coverage` anomalies (`CLEAN_MOTION | ANOMALY_FLAGGED | NOT_ASSESSED`) plus side-by-side `anomaly_pair_*.png`.
 8. **`cache`**: Runs `status` or `prune` on `<workspace>/.cache/video-understand/` (`--max-gb 4`, `--ttl-days 5`, `--source-ref <id>`, or `--all` via LRU + TTL eviction).
 
 ## Token-Efficient `Sparse -> Dense` Loop & Multi-Runtime Consumption
 
-1. **`Sparse` First (`view --mode sparse`):** Always open clips `>= 40s` at `<= 0.2 fps` (`8–12` frames) first to map phases and UI layout; clips `< 40s` trigger automatic short-clip override so brief animations/turntables keep representative key poses. Never exceed **`600` frames per window**; paginate strictly with `--cursor`.
+1. **`Sparse` First (`view --mode sparse`):** Always open clips `>= 40s` at `<= 0.2 fps` (`8–12` frames) first to map phases and UI layout; clips `< 40s` trigger automatic short-clip override so brief animations/turntables keep representative key poses. Never exceed **`600` frames per window**; paginate strictly with `--page-ms <ms> [--cursor <ms>]` (`next_cursor`).
 2. **`Dense` Narrowing (`view --mode dense`):** Inspect narrow `[start, end]` timestamps at `2–24 fps` only around active viewport edits, shader/modifier tweaks, contact frames, or flagged motion spikes.
 3. **Self-Contained Dual Runtime Consumption:**
    - **Native `.mp4` Multimodal Runtimes:** Call `read_file` on `clip_slice_path` (`<= 85 MB`) with `VideoOptions` (`ContentLayers: ["frames", "audio", "transcript"]`) to inspect synchronized visual action and spoken commentary directly.
@@ -58,6 +58,6 @@ Invoke this skill **on demand** only when a task inspects video tutorials or mot
 ## Gotchas
 
 - **Bypassing `prefilter` or `--window` on long videos.** Always run `0`-byte `prefilter` first and fetch surgical `MM:SS-MM:SS` windows (`<= 85 MB`) rather than pulling full multi-hour streams.
-- **Dense-scanning whole clips (`> 600` frames).** Always narrow via `Sparse -> Dense` and `--cursor` instead of dumping `24 fps` frames across an entire video.
+- **Dense-scanning whole clips (`> 600` frames).** Always narrow via `Sparse -> Dense` and `--page-ms <ms> [--cursor <ms>]` pagination instead of dumping `24 fps` frames across an entire video.
 - **Hallucinating spoken values on `AUDIO_UNREAD` or muted tabs.** Keep `Confirmed Visual`, `Confirmed Audio`, and `Unverified / AUDIO_UNREAD` strictly separated.
 - **Confusing intentional holds with motion bugs.** Always inspect `anomaly_pair_*.png` and dense `view` slices around `motion-measure` timestamps to separate true rig pops/freezes from deliberate hitstop or stepped poses.
