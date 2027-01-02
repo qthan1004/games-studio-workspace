@@ -20,6 +20,7 @@ import {
   parseTimestampMs,
   parseWindowSpec,
   renderMockFrameRgb24,
+  resizeRgb24,
   validateTargetUrl
 } from './lib/video-metrics.mjs';
 
@@ -38,7 +39,7 @@ const USAGE = `Usage:
   node video-understand.mjs prefilter --url <url|ytsearchN:q> [--query <kw>] [--json]
   node video-understand.mjs fetch (--url <url> | --input <file>) [--window MM:SS-MM:SS] [--allow-full] [--max-height 720] [--max-slice-mb 85] [--max-gb 4] [--ttl-days 5] [--json]
   node video-understand.mjs metadata --input <file> [--json]
-  node video-understand.mjs view --source-ref <id> [--start <MM:SS|ms>] [--end <MM:SS|ms>] [--mode sparse|dense] [--fps <n>] [--cursor <ms>] [--page-ms <ms>] [--max-slice-mb 85] [--extract-frames] [--cols 4] [--json]
+  node video-understand.mjs view --source-ref <id> [--start <MM:SS|ms>] [--end <MM:SS|ms>] [--mode sparse|dense] [--fps <n>] [--cursor <ms>] [--page-ms <ms>] [--max-slice-mb 85] [--frames-only | --audio-only] [--extract-frames] [--crop x,y,w,h] [--resolution <max-width up to 2048>] [--cols 4] [--json]
   node video-understand.mjs motion-measure --source-ref <id> [--profile general|turntable|rig-test|loop|gameplay] [--ignore-rect x,y,w,h] [--max-anomalies 5] [--fail-on-anomaly] [--json]
   node video-understand.mjs cache <status|prune> [--max-gb 4] [--ttl-days 5] [--source-ref <id>] [--all] [--dry-run] [--json]
 
@@ -506,23 +507,37 @@ function hashFileSourceRef(filePath, extraSalt = '') {
   return hash.digest('hex');
 }
 
+function localMediaIdentity(stats) {
+  return [stats.dev, stats.ino, stats.size, stats.mtimeNs, stats.ctimeNs].map(String).join(':');
+}
+
+function hasRegisteredLocalSourceChanged(entry, stats) {
+  if (entry.origin_type !== 'local' || entry.origin !== entry.media_path) return false;
+  if (entry.source_file_identity) return entry.source_file_identity !== localMediaIdentity(stats);
+
+  // Older references fingerprint only the head and tail of large files. Check ctime too.
+  const registeredAt = Number(entry.created_at) || 0;
+  if (stats.size > 64n * 1024n * 1024n && Number(stats.ctimeMs) > registeredAt) return true;
+  return hashFileSourceRef(entry.media_path) !== entry.source_ref;
+}
+
 function assertSafeInputPath(rawInput) {
   if (typeof rawInput !== 'string' || !rawInput.trim() || rawInput.startsWith('-')) {
     throw new StudioCliError('INVALID_INPUT_PATH', `Invalid --input path '${rawInput ?? ''}'.`, 1);
   }
   const resolved = path.resolve(rawInput);
-  const st = fs.statSync(resolved, { throwIfNoEntry: false });
+  const st = fs.statSync(resolved, { bigint: true, throwIfNoEntry: false });
   if (!st || !st.isFile()) {
     throw new StudioCliError('CORRUPT_OR_UNREADABLE_MEDIA', `Input file not found or not a regular file: ${rawInput}`, 1, {
       audio_state: 'NOT_ASSESSED'
     });
   }
-  if (st.size === 0) {
+  if (st.size === 0n) {
     throw new StudioCliError('CORRUPT_OR_UNREADABLE_MEDIA', `Input media file is 0 bytes: ${rawInput}`, 1, {
       audio_state: 'NOT_ASSESSED'
     });
   }
-  return { resolved, size: st.size };
+  return { resolved, size: Number(st.size), stats: st };
 }
 
 function probeMediaFile(resolvedInput, sizeBytes, ffprobePath, ffmpegPath, { analyzeAudio = true } = {}) {
@@ -686,10 +701,12 @@ function registerMediaInCache(realCacheRoot, sourceRef, entryPatch) {
     window_offset_ms: windowOffsetMs,
     source_window_ms: sourceWindowMs,
     media_path: entryPatch.media_path,
+    source_file_identity: entryPatch.source_file_identity ?? null,
     concat_path: entryPatch.concat_path ?? prev.concat_path ?? null,
     slice_paths: slicePaths,
     slices: entryPatch.slices || prev.slices || null,
-    transcript_path: entryPatch.transcript_path ?? prev.transcript_path ?? null,
+    caption_status: entryPatch.caption_status ?? null,
+    transcript_path: entryPatch.transcript_path === undefined ? (prev.transcript_path ?? null) : entryPatch.transcript_path,
     metadata: enrichedMetadata,
     cache_bytes: computeContainedDirBytes(realCacheRoot, entryDir)
   };
@@ -740,10 +757,14 @@ function resolveEntryFfmpegInput(realCacheRoot, entry) {
     }
     return { ok: true, inputArgs: ['-f', 'concat', '-safe', '0', '-i', safeConcat] };
   }
-  if (!entry.media_path || !fs.existsSync(entry.media_path) || fs.statSync(entry.media_path).size === 0) {
+  const stats = entry.media_path && fs.statSync(entry.media_path, { bigint: true, throwIfNoEntry: false });
+  if (!stats?.isFile() || stats.size === 0n) {
     return { ok: false, inputArgs: [] };
   }
   assertContainedIfInCache(realCacheRoot, entry.media_path);
+  if (hasRegisteredLocalSourceChanged(entry, stats)) {
+    return { ok: false, inputArgs: [], sourceChanged: true };
+  }
   return { ok: true, inputArgs: ['-i', entry.media_path] };
 }
 
@@ -952,11 +973,125 @@ async function runMockMediaCommand(values) {
   }
 }
 
-function detectSubtitleStatus(ytInfo) {
-  const hasMapEntries = obj => obj && typeof obj === 'object' && Object.keys(obj).some(k => k !== 'live_chat' && Array.isArray(obj[k]) && obj[k].length > 0);
-  if (hasMapEntries(ytInfo?.subtitles)) return 'human_cc';
-  if (hasMapEntries(ytInfo?.automatic_captions)) return 'auto_cc';
-  return 'none';
+export function buildYtDlpBaseArgs() {
+  return ['--no-playlist', '--js-runtimes', `node:${process.execPath}`];
+}
+
+function listUsableSubtitleKeys(map) {
+  if (!map || typeof map !== 'object') return [];
+  return Object.keys(map).filter(k => k !== 'live_chat' && /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/i.test(k)
+    && Array.isArray(map[k]) && map[k].length > 0);
+}
+
+// Pick one concrete human or original auto-caption track to avoid rate-limited auto-translations.
+export function selectPreferredSubtitleRequest(ytInfo) {
+  const rawLang = String(ytInfo?.language || '').trim().toLowerCase();
+  const baseLang = rawLang ? rawLang.split(/[-_]/)[0] : '';
+  const humanKeys = listUsableSubtitleKeys(ytInfo?.subtitles)
+    .filter(k => /^(?:en|vi)(?:[-_][a-z0-9]+)?$/i.test(k));
+  if (humanKeys.length > 0) {
+    const rankHuman = key => {
+      const lower = key.toLowerCase();
+      const keyBase = lower.split(/[-_]/)[0];
+      const exactOriginal = (rawLang && lower === rawLang) ? 0 : 1;
+      const originalFamily = ((baseLang === 'en' || baseLang === 'vi') && keyBase === baseLang) ? 0 : 1;
+      const familyRank = keyBase === 'en' ? 0 : 1;
+      const regionalRank = lower === keyBase ? 0 : 1;
+      return [exactOriginal, originalFamily, familyRank, regionalRank];
+    };
+    humanKeys.sort((a, b) => {
+      const ra = rankHuman(a);
+      const rb = rankHuman(b);
+      for (let i = 0; i < ra.length; i++) {
+        if (ra[i] !== rb[i]) return ra[i] - rb[i];
+      }
+      return a.localeCompare(b);
+    });
+    return { mode: 'human', lang: humanKeys[0] };
+  }
+
+  const autoKeys = listUsableSubtitleKeys(ytInfo?.automatic_captions);
+  if (autoKeys.length === 0) return null;
+
+  const findExactCi = target => autoKeys.find(k => k.toLowerCase() === target);
+  const origKeys = autoKeys.filter(k => /-orig$/i.test(k)).sort((a, b) => a.localeCompare(b));
+  if (origKeys.length > 0) {
+    const origMatch = (baseLang && findExactCi(`${baseLang}-orig`))
+      || findExactCi('en-orig')
+      || findExactCi('vi-orig')
+      || origKeys[0];
+    return { mode: 'auto', lang: origMatch };
+  }
+
+  if (/^(?:en|vi)(?:[-_][a-z0-9]+)?$/i.test(rawLang)) {
+    const exactRaw = findExactCi(rawLang);
+    if (exactRaw) return { mode: 'auto', lang: exactRaw };
+    const exactBase = findExactCi(baseLang);
+    if (exactBase) return { mode: 'auto', lang: exactBase };
+  }
+
+  const exactEn = findExactCi('en');
+  if (exactEn) return { mode: 'auto', lang: exactEn };
+  const exactVi = findExactCi('vi');
+  if (exactVi) return { mode: 'auto', lang: exactVi };
+  return null;
+}
+
+function fetchBestEffortSubtitleCues(ytDlpPath, targetUrl, subReq) {
+  if (!subReq) return null;
+  const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-vu-sub-'));
+  try {
+    const outTpl = path.join(scratchDir, 'sub.%(ext)s');
+    const modeFlag = subReq.mode === 'human' ? '--write-subs' : '--write-auto-subs';
+    const subRes = spawnSync(
+      ytDlpPath,
+      [
+        ...buildYtDlpBaseArgs(),
+        '--skip-download',
+        modeFlag,
+        '--sub-langs', subReq.lang,
+        '--sub-format', 'vtt/srt/best',
+        '-o', outTpl,
+        '--', targetUrl
+      ],
+      { shell: false, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, windowsHide: true }
+    );
+    if (subRes.error || subRes.status !== 0) return null;
+    for (const ext of ['vtt', 'srt']) {
+      const subtitlePath = path.join(scratchDir, `sub.${subReq.lang}.${ext}`);
+      if (!fs.statSync(subtitlePath, { throwIfNoEntry: false })?.isFile()) continue;
+      const cues = parseSubtitlesToTranscript(fs.readFileSync(subtitlePath, 'utf8'));
+      if (cues.length > 0) return cues;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    fs.rmSync(scratchDir, { recursive: true, force: true });
+  }
+}
+
+function describeCaptions(captionStatus, captionProvenance = null) {
+  return { caption_status: captionStatus, caption_provenance: captionProvenance };
+}
+
+function readLocalCaptions(text) {
+  if (text === null) return { ...describeCaptions('none'), cues: [] };
+  const cues = parseSubtitlesToTranscript(text);
+  const info = cues.length > 0 ? describeCaptions('available', { kind: 'local_unknown', language: null }) : describeCaptions('unavailable');
+  return { ...info, cues };
+}
+
+function readRemoteCaptions(ytDlpPath, targetUrl, ytInfo, download = true) {
+  const request = selectPreferredSubtitleRequest(ytInfo);
+  if (!request) {
+    const advertised = Object.values(ytInfo?.subtitles || {}).length > 0 || Object.values(ytInfo?.automatic_captions || {}).length > 0;
+    return { ...describeCaptions(advertised ? 'unavailable' : 'none'), caption_request: null, cues: [] };
+  }
+  const captionRequest = { kind: request.mode === 'human' ? 'human_cc' : 'auto_cc', language: request.lang };
+  const cues = download ? fetchBestEffortSubtitleCues(ytDlpPath, targetUrl, request) : null;
+  const info = cues ? describeCaptions('available', captionRequest) : describeCaptions(download ? 'download_failed' : 'not_requested');
+  return { ...info, caption_request: captionRequest, cues: cues || [] };
 }
 
 function runPrefilterCommand(values) {
@@ -972,7 +1107,7 @@ function runPrefilterCommand(values) {
 
   const metaRes = spawnSync(
     ytDlpPath,
-    ['--no-playlist', '--dump-single-json', '--skip-download', '--', urlCheck.target],
+    [...buildYtDlpBaseArgs(), '--dump-single-json', '--skip-download', '--', urlCheck.target],
     { shell: false, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, windowsHide: true }
   );
   if (metaRes.error || metaRes.status !== 0) {
@@ -992,7 +1127,6 @@ function runPrefilterCommand(values) {
 
   const entries = Array.isArray(rawJson.entries) ? rawJson.entries.filter(Boolean) : [];
   const primary = entries.length > 0 ? entries[0] : rawJson;
-  const subtitleStatus = detectSubtitleStatus(primary);
   const chapters = Array.isArray(primary.chapters)
     ? primary.chapters.map(ch => ({
       title: String(ch.title || ''),
@@ -1001,29 +1135,7 @@ function runPrefilterCommand(values) {
     }))
     : [];
 
-  let cues = [];
-  if (urlCheck.kind === 'url' && subtitleStatus !== 'none') {
-    const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-vu-sub-'));
-    try {
-      const outTpl = path.join(scratchDir, 'sub.%(ext)s');
-      spawnSync(
-        ytDlpPath,
-        [
-          '--no-playlist', '--skip-download', '--write-subs', '--write-auto-subs',
-          '--sub-langs', 'en.*,vi.*,en,vi', '--sub-format', 'vtt/srt/best',
-          '-o', outTpl, '--', urlCheck.target
-        ],
-        { shell: false, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, windowsHide: true }
-      );
-      const subFile = fs.readdirSync(scratchDir).find(f => /\.(vtt|srt)$/i.test(f));
-      if (subFile) {
-        const subText = fs.readFileSync(path.join(scratchDir, subFile), 'utf8');
-        cues = parseSubtitlesToTranscript(subText);
-      }
-    } finally {
-      fs.rmSync(scratchDir, { recursive: true, force: true });
-    }
-  }
+  const { cues, ...captionInfo } = readRemoteCaptions(ytDlpPath, urlCheck.target, primary, urlCheck.kind === 'url');
 
   const queryKw = String(values.query || '').trim().toLowerCase();
   const matches = [];
@@ -1070,7 +1182,8 @@ function runPrefilterCommand(values) {
       title: primary.title || rawJson.title || '',
       duration_sec: durationSec,
       chapters,
-      subtitle_status: subtitleStatus,
+      subtitle_status: captionInfo.caption_request?.kind || 'none',
+      ...captionInfo,
       transcript_cue_count: cues.length,
       transcript_preview: cues.slice(0, 20),
       matches,
@@ -1090,33 +1203,47 @@ function runMetadataCommand(values) {
   if (values.input === undefined) {
     throw new StudioCliError('CLI_USAGE_ERROR', 'metadata requires --input <file>.', 2);
   }
-  const { resolved, size } = assertSafeInputPath(values.input);
+  const { resolved, size, stats } = assertSafeInputPath(values.input);
   const realCacheRoot = ensureCacheRoot(values['cache-dir']);
   const { binaries } = resolveBinaries(values['bin-dir'], process.env);
   const ffprobePath = requireBinary(binaries, 'ffprobe', 'ffprobe');
   const ffmpegPath = requireBinary(binaries, 'ffmpeg', 'ffmpeg');
 
   const metadata = probeMediaFile(resolved, size, ffprobePath, ffmpegPath);
-  const sourceRef = hashFileSourceRef(resolved);
-
-  let transcriptPath = null;
+  let captions = null;
   const stem = resolved.slice(0, resolved.length - path.extname(resolved).length);
   for (const ext of ['.vtt', '.srt']) {
-    if (fs.existsSync(stem + ext) && fs.statSync(stem + ext).isFile()) {
-      const cues = parseSubtitlesToTranscript(fs.readFileSync(stem + ext, 'utf8'));
-      const entryDir = assertCacheContained(realCacheRoot, path.join(realCacheRoot, sourceRef));
-      fs.mkdirSync(entryDir, { recursive: true });
-      transcriptPath = assertCacheContained(realCacheRoot, path.join(entryDir, 'media.transcript.json'));
-      fs.writeFileSync(transcriptPath, JSON.stringify({ schema_version: 1, cues }, null, 2) + '\n', 'utf8');
+    const sidecar = stem + ext;
+    if (sidecar !== resolved && fs.statSync(sidecar, { throwIfNoEntry: false })?.isFile()) {
+      captions = fs.readFileSync(sidecar, 'utf8');
       break;
     }
+  }
+
+  const identity = localMediaIdentity(stats);
+  const currentStats = fs.statSync(resolved, { bigint: true, throwIfNoEntry: false });
+  if (!currentStats || localMediaIdentity(currentStats) !== identity) {
+    throw new StudioCliError('SOURCE_CHANGED', 'Input media changed during metadata registration. Run metadata again.', 1);
+  }
+  const sourceRef = crypto.createHash('sha256')
+    .update(JSON.stringify(['local-metadata-v2', resolved, identity, captions])).digest('hex');
+
+  const { cues, ...captionInfo } = readLocalCaptions(captions);
+  let transcriptPath = null;
+  if (cues.length > 0) {
+    const entryDir = assertCacheContained(realCacheRoot, path.join(realCacheRoot, sourceRef));
+    fs.mkdirSync(entryDir, { recursive: true });
+    transcriptPath = assertCacheContained(realCacheRoot, path.join(entryDir, 'media.transcript.json'));
+    fs.writeFileSync(transcriptPath, JSON.stringify({ schema_version: 1, ...captionInfo, cues }, null, 2) + '\n', 'utf8');
   }
 
   registerMediaInCache(realCacheRoot, sourceRef, {
     origin_type: 'local',
     origin: resolved,
     media_path: resolved,
+    source_file_identity: identity,
     slice_paths: [resolved],
+    caption_status: captionInfo.caption_status,
     transcript_path: transcriptPath,
     metadata
   });
@@ -1127,13 +1254,14 @@ function runMetadataCommand(values) {
       ok: true,
       source_ref: sourceRef,
       path: resolved,
+      ...captionInfo,
       transcript_path: transcriptPath,
       ...metadata
     }
   };
 }
 
-function sliceMediaSegmentWithInputArgs(ffmpegPath, srcInputArgs, dstPath, startMs, endMs, maxHeight, srcHeight, hasAudio) {
+function sliceMediaSegmentWithInputArgs(ffmpegPath, srcInputArgs, dstPath, startMs, endMs, maxHeight, srcHeight, hasAudio, { preserveVideoPts = false } = {}) {
   const args = ['-hide_banner', '-loglevel', 'error', '-y'];
   if (startMs !== null && endMs !== null) {
     args.push('-ss', (startMs / 1000).toFixed(6), '-t', Math.max(0.01, (endMs - startMs) / 1000).toFixed(6));
@@ -1143,6 +1271,7 @@ function sliceMediaSegmentWithInputArgs(ffmpegPath, srcInputArgs, dstPath, start
     args.push('-vf', `scale='trunc(oh*a/2)*2':${maxHeight}`);
   }
   args.push('-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p');
+  if (preserveVideoPts) args.push('-fps_mode', 'passthrough', '-enc_time_base', 'filter');
   if (hasAudio) {
     args.push('-c:a', 'aac', '-b:a', '128k');
   } else {
@@ -1153,6 +1282,57 @@ function sliceMediaSegmentWithInputArgs(ffmpegPath, srcInputArgs, dstPath, start
   if (res.error || res.status !== 0) {
     throw new StudioCliError('FETCH_TRANSCODE_FAILED', `ffmpeg slice failed: ${(res.stderr || res.error?.message || '').trim()}`, 1);
   }
+}
+
+function probeSplitCadence(ffprobePath, mediaPath, frameCount, fps) {
+  if (fps <= 0) return 'unverified';
+  const streamProbe = spawnSync(ffprobePath, [
+    '-v', 'error', '-show_entries', 'stream=codec_type,start_time,time_base:format=start_time',
+    '-of', 'json', '--', mediaPath
+  ], { shell: false, encoding: 'utf8', windowsHide: true, maxBuffer: 1024 * 1024 });
+  if (streamProbe.error || streamProbe.status !== 0) return 'unverified';
+  let alignment;
+  try {
+    alignment = JSON.parse(streamProbe.stdout);
+  } catch {
+    return 'unverified';
+  }
+  const origin = Number(alignment.format?.start_time ?? NaN);
+  const video = alignment.streams?.find(stream => stream.codec_type === 'video');
+  if (!Number.isFinite(origin) || !video) return 'unverified';
+  const timedStreams = [video, ...alignment.streams.filter(stream => stream.codec_type === 'audio')];
+  // Use each stream's presentation start, which accounts for MP4 edit lists and AAC priming.
+  const aligned = timedStreams.every(stream => {
+    const [num, den] = String(stream.time_base ?? '').split('/').map(Number);
+    const tick = num / den;
+    const start = Number(stream.start_time ?? NaN);
+    return Number.isFinite(tick) && tick > 0 && Math.abs(start - origin) <= tick + 1e-6;
+  });
+  if (!aligned) return 'unverified';
+
+  const result = spawnSync(ffprobePath, [
+    '-v', 'error', '-select_streams', 'v:0', '-show_packets', '-show_streams',
+    '-show_entries', 'packet=pts:stream=time_base', '-of', 'json', '--', mediaPath
+  ], { shell: false, encoding: 'utf8', windowsHide: true, maxBuffer: 32 * 1024 * 1024 });
+  if (result.error || result.status !== 0) return 'unverified';
+  let timing;
+  try {
+    timing = JSON.parse(result.stdout);
+  } catch {
+    return 'unverified';
+  }
+  const [timeNumerator, timeDenominator] = String(timing.streams?.[0]?.time_base ?? '').split('/').map(Number);
+  const period = timeDenominator / (timeNumerator * fps);
+  const timestamps = timing.packets?.map(packet => packet.pts);
+  if (!Number.isFinite(period) || period < 1 || timestamps?.length !== frameCount || !timestamps.every(Number.isSafeInteger)) {
+    return 'unverified';
+  }
+  // Packet order can differ from presentation order. Allow a tick of container rounding.
+  timestamps.sort((a, b) => a - b);
+  const first = timestamps[0];
+  return timestamps.some((pts, i) => pts === timestamps[i - 1] || Math.abs(pts - first - i * period) > 1.000001)
+    ? 'variable'
+    : 'constant';
 }
 
 function encodeExactFrameRangeSlice(ffmpegPath, srcPath, dstPath, f0, f1, totalFrames, fps, hasAudio) {
@@ -1181,25 +1361,6 @@ function encodeExactFrameRangeSlice(ffmpegPath, srcPath, dstPath, f0, f1, totalF
   if (res.error || res.status !== 0) {
     throw new StudioCliError('FETCH_TRANSCODE_FAILED', `ffmpeg frame-range slice failed: ${(res.stderr || res.error?.message || '').trim()}`, 1);
   }
-}
-
-function rankDownloadedSubtitleFile(fileName) {
-  const lower = fileName.toLowerCase();
-  const isLiveChat = lower.includes('live_chat') ? 1 : 0;
-  const isAuto = /(?:^|[._-])auto(?:[._-]|$)/i.test(lower) ? 1 : 0;
-  const langTier = /\.(?:en|vi)\.(?:vtt|srt)$/i.test(lower)
-    ? 0
-    : (/\.(?:en|vi)[-_][a-z0-9]+\.(?:vtt|srt)$/i.test(lower) ? 1 : 2);
-  return [isLiveChat, isAuto, langTier];
-}
-
-function compareSubtitleFiles(a, b) {
-  const ra = rankDownloadedSubtitleFile(a);
-  const rb = rankDownloadedSubtitleFile(b);
-  for (let i = 0; i < ra.length; i++) {
-    if (ra[i] !== rb[i]) return ra[i] - rb[i];
-  }
-  return a.localeCompare(b);
 }
 
 // Auto-slice transcoded or downloaded media into <= maxSliceBytes segments + ffconcat manifest.
@@ -1256,7 +1417,8 @@ function autoSliceMediaToCap({
       needsWindowSlice ? effEndMs : null,
       maxHeight,
       rawMeta.height,
-      rawMeta.has_audio_stream
+      rawMeta.has_audio_stream,
+      { preserveVideoPts: true }
     );
     if (isAlreadyInEntryDir && path.resolve(rawSourcePath) !== workingFullPath && fs.existsSync(rawSourcePath)) {
       fs.rmSync(rawSourcePath, { force: true });
@@ -1295,6 +1457,17 @@ function autoSliceMediaToCap({
     throw new StudioCliError(
       'SLICE_CAP_EXCEEDED',
       `Media (${candSize} bytes) exceeds --max-slice-mb ceiling (${maxSliceBytes} bytes) and cannot be subdivided.`,
+      1,
+      { actual_bytes: candSize, max_slice_bytes: maxSliceBytes }
+    );
+  }
+
+  const cadence = probeSplitCadence(ffprobePath, workingFullPath, totalFrames, workMeta.fps);
+  if (cadence !== 'constant') {
+    const reason = cadence === 'variable' ? 'has variable frame timestamps' : 'has frame timing that could not be verified';
+    throw new StudioCliError(
+      cadence === 'variable' ? 'VFR_SPLIT_UNSUPPORTED' : 'SLICE_TIMING_UNVERIFIED',
+      `Media (${candSize} bytes) exceeds --max-slice-mb and ${reason}. Narrow --window until it fits in one slice, or run metadata --input on the original local file.`,
       1,
       { actual_bytes: candSize, max_slice_bytes: maxSliceBytes }
     );
@@ -1472,7 +1645,7 @@ function runFetchCommand(values) {
   let sourceRef = '';
   let entryDir = '';
   let transcriptPath = null;
-  let rawSubtitleCues = null;
+  let captions = readLocalCaptions(null);
   let windowOffsetMs = 0;
   const originType = hasUrl ? 'url' : 'local';
   let originLabel = '';
@@ -1508,7 +1681,7 @@ function runFetchCommand(values) {
       const stem = resolved.slice(0, resolved.length - path.extname(resolved).length);
       for (const ext of ['.vtt', '.srt']) {
         if (fs.existsSync(stem + ext) && fs.statSync(stem + ext).isFile()) {
-          rawSubtitleCues = parseSubtitlesToTranscript(fs.readFileSync(stem + ext, 'utf8'));
+          captions = readLocalCaptions(fs.readFileSync(stem + ext, 'utf8'));
           break;
         }
       }
@@ -1534,7 +1707,7 @@ function runFetchCommand(values) {
       const ytDlpPath = requireBinary(binaries, 'yt_dlp', 'yt-dlp');
       const probeRes = spawnSync(
         ytDlpPath,
-        ['--no-playlist', '--dump-single-json', '--skip-download', '--', urlCheck.target],
+        [...buildYtDlpBaseArgs(), '--dump-single-json', '--skip-download', '--', urlCheck.target],
         { shell: false, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, windowsHide: true }
       );
       if (probeRes.error || probeRes.status !== 0) {
@@ -1574,12 +1747,10 @@ function runFetchCommand(values) {
       fs.mkdirSync(entryDir, { recursive: true });
       const outTpl = assertCacheContained(realCacheRoot, path.join(entryDir, 'downloaded_raw.%(ext)s'));
       const dlArgs = [
-        '--no-playlist',
+        ...buildYtDlpBaseArgs(),
         '--ffmpeg-location', path.dirname(ffmpegPath),
         '-f', `bestvideo[height<=${maxHeight}]+bestaudio/best[height<=${maxHeight}]/best`,
         '--merge-output-format', 'mp4',
-        '--write-subs', '--write-auto-subs',
-        '--sub-langs', 'en.*,vi.*,en,vi', '--sub-format', 'vtt/srt/best',
         '-o', outTpl
       ];
       if (windowSpec) {
@@ -1603,22 +1774,10 @@ function runFetchCommand(values) {
         throw new StudioCliError('FETCH_DOWNLOAD_FAILED', 'yt-dlp exited 0 without producing a media file.', 1);
       }
       const downloadedRawPath = assertCacheContained(realCacheRoot, path.join(entryDir, mediaFile));
-      const subFiles = dirFiles.filter(f => /\.(vtt|srt)$/i.test(f)).sort(compareSubtitleFiles);
-      if (subFiles.length > 0) {
-        let chosenCues = [];
-        for (const sf of subFiles) {
-          const subFull = assertCacheContained(realCacheRoot, path.join(entryDir, sf));
-          const parsed = parseSubtitlesToTranscript(fs.readFileSync(subFull, 'utf8'));
-          if (parsed.length > 0 && chosenCues.length === 0) {
-            chosenCues = parsed;
-          }
-        }
-        rawSubtitleCues = chosenCues;
-        for (const sf of subFiles) {
-          const subFull = assertCacheContained(realCacheRoot, path.join(entryDir, sf));
-          fs.rmSync(subFull, { force: true });
-        }
+      for (const sf of dirFiles.filter(f => /\.(vtt|srt)$/i.test(f))) {
+        fs.rmSync(assertCacheContained(realCacheRoot, path.join(entryDir, sf)), { force: true });
       }
+      captions = readRemoteCaptions(ytDlpPath, urlCheck.target, ytInfo);
 
       sliceResult = autoSliceMediaToCap({
         realCacheRoot,
@@ -1638,12 +1797,17 @@ function runFetchCommand(values) {
     const clipEndMs = clipStartMs + sliceResult.metadata.duration_ms;
     const sourceWindowMs = { start_ms: clipStartMs, end_ms: clipEndMs };
 
-    if (Array.isArray(rawSubtitleCues)) {
-      const filteredCues = rawSubtitleCues.filter(cue => cue.end_ms > clipStartMs && cue.start_ms < clipEndMs);
+    if (captions.caption_status === 'available') {
+      const filteredCues = captions.cues.filter(cue => cue.end_ms > clipStartMs && cue.start_ms < clipEndMs);
       transcriptPath = assertCacheContained(realCacheRoot, path.join(entryDir, 'media.transcript.json'));
       fs.writeFileSync(
         transcriptPath,
-        JSON.stringify({ schema_version: 1, source_window_ms: sourceWindowMs, cues: filteredCues }, null, 2) + '\n',
+        JSON.stringify({
+          schema_version: 1,
+          source_window_ms: sourceWindowMs,
+          ...describeCaptions(captions.caption_status, captions.caption_provenance),
+          cues: filteredCues
+        }, null, 2) + '\n',
         'utf8'
       );
     }
@@ -1657,6 +1821,7 @@ function runFetchCommand(values) {
       concat_path: sliceResult.concatPath,
       slice_paths: sliceResult.slicePaths,
       slices: sliceResult.slices,
+      caption_status: captions.caption_status,
       transcript_path: transcriptPath,
       metadata: sliceResult.metadata
     });
@@ -1689,6 +1854,8 @@ function runFetchCommand(values) {
       concat_path: sliceResult.concatPath,
       slice_paths: sliceResult.slicePaths,
       slices: sliceResult.slices,
+      ...describeCaptions(captions.caption_status, captions.caption_provenance),
+      caption_request: captions.caption_request ?? null,
       transcript_path: transcriptPath,
       size_bytes: sliceResult.metadata.size_bytes,
       size_mb: sliceResult.metadata.size_mb,
@@ -1698,62 +1865,176 @@ function runFetchCommand(values) {
   };
 }
 
-function countFramesInHalfOpenWindow(totalFrameCount, sourceFps, startMs, endMs) {
-  if (totalFrameCount <= 0 || sourceFps <= 0) return 1;
-  const firstK = Math.max(0, Math.ceil(((startMs - 1e-6) * sourceFps) / 1000));
-  const endExclusiveK = Math.min(totalFrameCount, Math.ceil(((endMs - 1e-6) * sourceFps) / 1000));
-  return Math.max(0, endExclusiveK - firstK);
+function parseViewCrop(raw, width, height) {
+  if (raw === undefined) return null;
+  const parts = String(raw).split(',').map(part => part.trim());
+  const [x, y, w, h] = parts.map(Number);
+  if (parts.length !== 4 || parts.some(part => !/^\d+$/.test(part)) ||
+      ![x, y, w, h].every(Number.isSafeInteger) || w < 1 || h < 1 || x + w > width || y + h > height) {
+    throw new StudioCliError('INVALID_CROP', `--crop must be x,y,w,h within the ${width}x${height} source frame.`, 1);
+  }
+  return { x, y, width: w, height: h };
 }
 
-function decodeWindowFramesRgb24Stream(ffmpegPath, srcInputArgs, startMs, durationMs, dstW, dstH, filterExpr, maxFrames = 0) {
-  const args = [
-    '-hide_banner', '-loglevel', 'error',
-    '-ss', (startMs / 1000).toFixed(6),
-    '-t', Math.max(0.01, durationMs / 1000).toFixed(6),
-    ...srcInputArgs,
-    '-an',
-    '-vf', filterExpr
+function fitViewFrame(width, height, maxWidth, maxHeight) {
+  const scale = Math.min(1, maxWidth / width, maxHeight / height);
+  return { width: Math.max(1, Math.floor(width * scale)), height: Math.max(1, Math.floor(height * scale)) };
+}
+
+async function decodeViewFrames({ ffmpegPath, inputArgs, startMs, endMs, fps, limit, crop, width, height, onFrame }) {
+  const start = (startMs / 1000).toFixed(6);
+  const end = (endMs / 1000).toFixed(6);
+  const bucket = time => `min(${limit - 1},floor((${time}-${start})*${fps}+1e-7))`;
+  // Select the first decoded frame in each occupied time bucket, preserving its PTS.
+  const select = `select='gte(t,${start})*lt(t,${end})*if(isnan(prev_selected_t),1,gt(${bucket('t')},${bucket('prev_selected_t')}))'`;
+  const filters = [
+    `trim=end=${(endMs / 1000 + 1).toFixed(6)}`,
+    select,
+    'format=rgb24',
+    ...(crop ? [`crop=${crop.width}:${crop.height}:${crop.x}:${crop.y}:exact=1`] : []),
+    `scale=${width}:${height}:flags=bicubic`,
+    'showinfo=checksum=0'
   ];
-  if (!filterExpr.includes('fps=')) args.push('-fps_mode', 'passthrough');
-  if (maxFrames > 0) args.push('-frames:v', String(maxFrames));
-  args.push('-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1');
+  const args = [
+    '-hide_banner', '-nostats', '-loglevel', 'info', '-xerror', '-copyts', '-start_at_zero',
+    '-noautorotate', '-noaccurate_seek', '-ss', start, ...inputArgs,
+    '-map', '0:v:0', '-an', '-filter_threads', '1', '-vf', filters.join(','),
+    '-fps_mode', 'passthrough', '-enc_time_base', 'filter', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'
+  ];
+  const child = spawn(ffmpegPath, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  let spawnError = null;
+  child.on('error', err => { spawnError = err; });
+  const finished = new Promise(resolve => child.once('close', resolve));
 
-  return new Promise((resolve, reject) => {
-    const child = spawn(ffmpegPath, args, {
-      shell: false,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true
-    });
-    const frameBytes = dstW * dstH * 3;
-    const frames = [];
-    let carry = Buffer.alloc(0);
-    let stderrText = '';
-    let spawnErr = null;
-
-    child.stdout.on('data', chunk => {
-      const merged = carry.length > 0 ? Buffer.concat([carry, chunk]) : chunk;
-      let offset = 0;
-      while (offset + frameBytes <= merged.length) {
-        frames.push(Uint8Array.from(merged.subarray(offset, offset + frameBytes)));
-        offset += frameBytes;
+  const timestamps = [];
+  let timeBaseMs = 0;
+  let stderrTail = '';
+  let stderrLine = '';
+  let stderrEnded = false;
+  let notifyTimestamp;
+  // showinfo writes each selected frame's integer PTS and time base before raw pixels.
+  // The OS can deliver the two pipes in either order, so wait for the matching PTS.
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', chunk => {
+    stderrTail = (stderrTail + chunk).slice(-8192);
+    const lines = (stderrLine + chunk).split(/\r?\n/);
+    stderrLine = lines.pop().slice(-8192);
+    for (const line of lines) {
+      if (!line.includes('Parsed_showinfo_')) continue;
+      const config = /config in time_base:\s*(\d+)\/(\d+)/.exec(line);
+      if (config) timeBaseMs = Number(config[1]) * 1000 / Number(config[2]);
+      const pts = /\bn:\s*\d+\s+pts:\s*(-?\d+)\s+pts_time:/.exec(line);
+      if (pts && timestamps.length <= limit) {
+        timestamps.push(timeBaseMs > 0 ? Number(pts[1]) * timeBaseMs : NaN);
       }
-      carry = offset < merged.length ? Buffer.from(merged.subarray(offset)) : Buffer.alloc(0);
-    });
-    child.stderr.on('data', chunk => { stderrText += chunk.toString('utf8'); });
-    child.on('error', err => { spawnErr = err; });
-    child.on('close', code => {
-      if (spawnErr || code !== 0) {
-        reject(new StudioCliError('VIEW_DECODE_FAILED', `ffmpeg frame decode failed: ${(stderrText || spawnErr?.message || 'exit ' + code).trim()}`, 1));
-        return;
-      }
-      resolve(frames);
-    });
+    }
+    notifyTimestamp?.();
   });
+  child.stderr.on('close', () => {
+    stderrEnded = true;
+    notifyTimestamp?.();
+  });
+
+  const frame = Buffer.allocUnsafe(width * height * 3);
+  let filled = 0;
+  let index = 0;
+  try {
+    for await (const chunk of child.stdout) {
+      let offset = 0;
+      while (offset < chunk.length) {
+        const length = Math.min(frame.length - filled, chunk.length - offset);
+        chunk.copy(frame, filled, offset, offset + length);
+        filled += length;
+        offset += length;
+        if (filled !== frame.length) continue;
+
+        while (timestamps.length <= index && !stderrEnded) {
+          await new Promise(resolve => { notifyTimestamp = resolve; });
+        }
+        notifyTimestamp = undefined;
+        const timestampMs = timestamps[index];
+        if (!Number.isFinite(timestampMs) || index >= limit) {
+          throw new StudioCliError('VIEW_DECODE_FAILED', `Invalid decoded PTS for view frame ${index}.`, 1);
+        }
+        onFrame(frame, timestampMs);
+        index++;
+        filled = 0;
+      }
+    }
+    const code = await finished;
+    if (spawnError || code !== 0 || filled !== 0 || index !== timestamps.length) {
+      const reason = spawnError?.message || (code !== 0 ? stderrTail.trim() : 'Unpaired pixels and decoded PTS.');
+      throw new StudioCliError('VIEW_DECODE_FAILED', `ffmpeg frame decode failed: ${reason || `exit ${code}`}`, 1);
+    }
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await finished;
+  }
+}
+
+function readTranscriptExcerpt(realCacheRoot, entry, startMs, endMs) {
+  if (!entry.transcript_path) {
+    return { ...describeCaptions(entry.caption_status || 'none'), transcript_excerpt: [] };
+  }
+  const transcriptPath = assertCacheContained(realCacheRoot, entry.transcript_path);
+  try {
+    const transcript = JSON.parse(fs.readFileSync(transcriptPath, 'utf8'));
+    if (Array.isArray(transcript.cues)) {
+      const provenance = transcript.caption_provenance;
+      const validRemoteProvenance = (provenance?.kind === 'human_cc' || provenance?.kind === 'auto_cc')
+        && typeof provenance.language === 'string' && /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/i.test(provenance.language);
+      const kind = entry.origin_type === 'local' ? 'local_unknown' : 'unknown';
+      return {
+        ...describeCaptions('available', validRemoteProvenance && entry.origin_type === 'url' ? provenance : { kind, language: null }),
+        transcript_excerpt: transcript.cues.filter(cue => cue.end_ms > startMs && cue.start_ms < endMs)
+      };
+    }
+  } catch { /* Keep unreadable caption artifacts unverified. */ }
+  return { ...describeCaptions('unknown'), transcript_excerpt: [] };
+}
+
+function extractViewAudio({ ffmpegPath, inputArgs, realCacheRoot, entryDir, localPageStartMs, windowMs, maxBytes }) {
+  const viewsDir = assertCacheContained(realCacheRoot, path.join(entryDir, 'views'));
+  fs.mkdirSync(viewsDir, { recursive: true });
+  const audioDir = fs.mkdtempSync(path.join(viewsDir, `audio_${localPageStartMs}_${windowMs}_`));
+  const audioPath = assertCacheContained(realCacheRoot, path.join(audioDir, 'audio.m4a'));
+  const seek = ['-ss', (localPageStartMs / 1000).toFixed(6)];
+  // The concat demuxer does not support the same input seeking as a single file.
+  const seekInput = inputArgs[0] === '-i' ? [...seek, ...inputArgs] : [...inputArgs, ...seek];
+  const args = [
+    '-hide_banner', '-loglevel', 'error', '-nostdin', '-n', ...seekInput,
+    '-t', (windowMs / 1000).toFixed(6), '-map', '0:a:0', '-vn', '-sn', '-dn',
+    '-c:a', 'aac', '-b:a', '128k', '-abort_on', 'empty_output', '-fs', String(maxBytes + 1), '--', audioPath
+  ];
+
+  try {
+    const result = spawnSync(ffmpegPath, args, { shell: false, encoding: 'utf8', windowsHide: true });
+    const audioBytes = fs.statSync(audioPath, { throwIfNoEntry: false })?.size || 0;
+    if (audioBytes > maxBytes) {
+      throw new StudioCliError(
+        'SLICE_CAP_EXCEEDED',
+        `View audio exceeds the ${maxBytes}-byte slice cap. Narrow --start/--end or paginate with --page-ms and --cursor.`,
+        1, { actual_bytes: audioBytes, max_slice_bytes: maxBytes }
+      );
+    }
+    if (result.error || result.status !== 0 || audioBytes === 0) {
+      const detail = (result.stderr || result.error?.message || 'empty output').trim();
+      throw new StudioCliError('AUDIO_EXTRACT_FAILED', `ffmpeg audio extraction failed: ${detail}`, 1);
+    }
+    return { audio_path: audioPath, audio_bytes: audioBytes };
+  } catch (error) {
+    fs.rmSync(audioPath, { force: true });
+    fs.rmdirSync(audioDir);
+    throw error;
+  }
 }
 
 async function runViewCommand(values) {
   if (values['source-ref'] === undefined) {
     throw new StudioCliError('CLI_USAGE_ERROR', 'view requires --source-ref <id>.', 2);
+  }
+  if (values['audio-only'] && values['frames-only']) {
+    throw new StudioCliError('CLI_USAGE_ERROR', '--audio-only and --frames-only cannot be used together.', 2);
   }
   const mode = String(values.mode || 'sparse').trim().toLowerCase();
   if (mode !== 'sparse' && mode !== 'dense') {
@@ -1772,6 +2053,11 @@ async function runViewCommand(values) {
   const { entry, entryDir } = touchSourceRefEntry(realCacheRoot, values['source-ref']);
   const meta = entry.metadata;
   const resolvedInput = resolveEntryFfmpegInput(realCacheRoot, entry);
+  if (resolvedInput.sourceChanged) {
+    throw new StudioCliError('SOURCE_CHANGED', 'Local media changed since registration. Run metadata again.', 1, {
+      source_ref: entry.source_ref
+    });
+  }
   if (!resolvedInput.ok) {
     throw new StudioCliError('CORRUPT_OR_UNREADABLE_MEDIA', `Cached media missing for source_ref '${entry.source_ref}'.`, 1);
   }
@@ -1839,198 +2125,153 @@ async function runViewCommand(values) {
   const localPageEndMs = pageEndMs - clipStartMs;
   const windowMs = pageEndMs - pageStartMs;
   const windowSec = windowMs / 1000;
-  const sourceFps = meta.fps > 0 ? meta.fps : 24;
-  const availableFrames = Math.max(1, countFramesInHalfOpenWindow(meta.frame_count || 1, sourceFps, localPageStartMs, localPageEndMs));
-
-  let effectiveFps = 0;
-  let shortClipSparseOverride = false;
-  let sampleTimestampsMs = [];
-
-  if (mode === 'sparse') {
-    if (values.fps !== undefined) {
-      const explicitFps = Number(values.fps);
-      if (!Number.isFinite(explicitFps) || explicitFps <= 0 || explicitFps > 0.2) {
-        throw new StudioCliError('INVALID_FPS', 'sparse mode requires 0 < --fps <= 0.2 (use --mode dense for higher FPS).', 1);
+  if (values['audio-only']) {
+    const transcript = readTranscriptExcerpt(realCacheRoot, entry, pageStartMs, pageEndMs);
+    const audioState = meta.audio_state || 'NOT_ASSESSED';
+    const noTrack = audioState === 'NO_AUDIO_TRACK' || meta.has_audio_stream === false;
+    const audio = noTrack
+      ? { audio_path: null, audio_bytes: 0 }
+      : extractViewAudio({
+        ffmpegPath,
+        inputArgs: resolvedInput.inputArgs,
+        realCacheRoot,
+        entryDir,
+        localPageStartMs,
+        windowMs,
+        maxBytes: Math.min(maxSliceBytes, DEFAULT_MAX_SLICE_MB * 1_000_000)
+      });
+    touchSourceRefEntry(realCacheRoot, entry.source_ref);
+    return {
+      exitCode: 0,
+      payload: {
+        ok: true,
+        source_ref: entry.source_ref,
+        mode,
+        audio_only: true,
+        window_offset_ms: clipStartMs,
+        source_window_ms: { start_ms: clipStartMs, end_ms: clipEndMs },
+        window_ms: { start_ms: pageStartMs, end_ms: pageEndMs, duration_ms: windowMs },
+        total_window_ms: { start_ms: totalStartMs, end_ms: totalEndMs },
+        effective_fps: 0,
+        sampled_frame_count: 0,
+        sampled_timestamps_ms: [],
+        clip_slice_path: null,
+        clip_slice_bytes: 0,
+        contact_sheet_path: null,
+        frame_paths: [],
+        ...audio,
+        audio_state: noTrack ? 'NO_AUDIO_TRACK' : audioState,
+        audio_consumption_status: noTrack ? 'NO_AUDIO_TRACK' : 'AUDIO_UNREAD',
+        ...transcript,
+        next_cursor: nextCursor
       }
-      effectiveFps = explicitFps;
-      const capFramesFloat = Math.round(windowSec * effectiveFps * 1e6) / 1e6;
-      if (capFramesFloat > MAX_VIEW_FRAMES) {
-        throw new StudioCliError(
-          'FRAME_WINDOW_EXCEEDED',
-          `Requested ${capFramesFloat} frames exceeds ${MAX_VIEW_FRAMES}-frame cap; narrow --start/--end or paginate with --page-ms <ms> and --cursor <ms>.`,
-          1
-        );
-      }
-      const target = Math.max(1, Math.min(availableFrames, Math.floor(capFramesFloat) || 1));
-      for (let i = 0; i < target; i++) {
-        sampleTimestampsMs.push(Math.round(pageStartMs + ((i * windowMs) / target)));
-      }
-    } else if (windowSec >= 40) {
-      const targetFrames = Math.min(12, Math.max(8, Math.floor(windowSec * 0.2)));
-      effectiveFps = targetFrames / windowSec;
-      shortClipSparseOverride = false;
-      for (let i = 0; i < targetFrames; i++) {
-        sampleTimestampsMs.push(Math.round(pageStartMs + ((i * windowMs) / targetFrames)));
-      }
-    } else {
-      const targetFrames = Math.max(1, Math.min(availableFrames, 8));
-      effectiveFps = targetFrames / windowSec;
-      shortClipSparseOverride = true;
-      for (let i = 0; i < targetFrames; i++) {
-        sampleTimestampsMs.push(Math.round(pageStartMs + ((i * windowMs) / targetFrames)));
-      }
-    }
-  } else {
-    if (values.fps === undefined) {
-      effectiveFps = 4;
-    } else {
-      const explicitFps = Number(values.fps);
-      if (!Number.isFinite(explicitFps) || explicitFps <= 0 || explicitFps > 24) {
-        throw new StudioCliError('INVALID_FPS', `dense mode requires 0 < --fps <= 24 (got '${values.fps}').`, 1);
-      }
-      effectiveFps = explicitFps;
-    }
-    const requestedFrames = Math.round(((pageEndMs - pageStartMs) / 1000) * effectiveFps * 1e6) / 1e6;
-    if (requestedFrames > MAX_VIEW_FRAMES) {
-      throw new StudioCliError(
-        'FRAME_WINDOW_EXCEEDED',
-        `Window (${windowMs}ms @ ${effectiveFps} fps = ${requestedFrames} frames) exceeds ${MAX_VIEW_FRAMES}-frame limit; narrow --start/--end or paginate with --page-ms <ms> and --cursor <ms>.`,
-        1,
-        { requested_frames: requestedFrames, max_frames: MAX_VIEW_FRAMES }
-      );
-    }
-    for (let k = 0; ; k++) {
-      const ts = pageStartMs + ((k * 1000) / effectiveFps);
-      if (ts >= pageEndMs - 1e-6) break;
-      sampleTimestampsMs.push(Math.round(ts));
-      if (sampleTimestampsMs.length >= Math.min(MAX_VIEW_FRAMES, availableFrames)) break;
-    }
-    if (sampleTimestampsMs.length === 0) {
-      sampleTimestampsMs.push(pageStartMs);
-    }
+    };
+  }
+  const maxFps = mode === 'sparse' ? 0.2 : 60;
+  const shortClipSparseOverride = mode === 'sparse' && values.fps === undefined && windowSec < 40;
+  const defaultSparseCount = shortClipSparseOverride ? 8 : Math.min(12, Math.floor(windowSec * 0.2));
+  const effectiveFps = values.fps === undefined ? (mode === 'sparse' ? defaultSparseCount / windowSec : 4) : Number(values.fps);
+  if (!Number.isFinite(effectiveFps) || effectiveFps <= 0 || (!shortClipSparseOverride && effectiveFps > maxFps)) {
+    throw new StudioCliError('INVALID_FPS', `${mode} mode requires 0 < --fps <= ${maxFps} (got '${values.fps}').`, 1);
   }
 
-  const capCheck = Math.round(((pageEndMs - pageStartMs) / 1000) * effectiveFps * 1e6) / 1e6;
-  if (capCheck > MAX_VIEW_FRAMES) {
+  const requestedFrames = Math.round(windowSec * effectiveFps * 1e6) / 1e6;
+  if (requestedFrames > MAX_VIEW_FRAMES) {
     throw new StudioCliError(
       'FRAME_WINDOW_EXCEEDED',
-      `Window (${windowMs}ms @ ${effectiveFps} fps = ${capCheck} frames) exceeds ${MAX_VIEW_FRAMES}-frame limit; narrow --start/--end or paginate with --page-ms <ms> and --cursor <ms>.`,
+      `Window (${windowMs}ms @ ${effectiveFps} fps = ${requestedFrames} frames) exceeds ${MAX_VIEW_FRAMES}-frame limit; narrow --start/--end or paginate with --page-ms <ms> and --cursor <ms>.`,
       1,
-      { requested_frames: capCheck, max_frames: MAX_VIEW_FRAMES }
+      { requested_frames: requestedFrames, max_frames: MAX_VIEW_FRAMES }
     );
   }
+  const sampleLimit = Math.max(1, mode === 'sparse' ? Math.floor(requestedFrames) : Math.ceil(requestedFrames));
+  const sampleFps = mode === 'sparse' ? sampleLimit / windowSec : effectiveFps;
+
+  const crop = parseViewCrop(values.crop, meta.width, meta.height);
+  const sourceWidth = crop?.width ?? meta.width;
+  const sourceHeight = crop?.height ?? meta.height;
+  const resolution = values.resolution === undefined ? null : Number(values.resolution);
+  if (resolution !== null && (!Number.isInteger(resolution) || resolution < 1 || resolution > 2048)) {
+    throw new StudioCliError('INVALID_RESOLUTION', '--resolution must be a maximum width from 1 to 2048 pixels.', 1);
+  }
+
+  // Bound the combined pixel count of the retained thumbnails and composed sheet.
+  const sheetCols = Math.min(cols, sampleLimit);
+  const pixelsPerCell = Math.floor(8_000_000 / sampleLimit);
+  const maxThumbWidth = Math.min(960, Math.floor((1920 - 4 * (sheetCols + 1)) / sheetCols), Math.floor(pixelsPerCell / 12));
+  const thumbWidth = Math.min(maxThumbWidth, Math.max(1, Math.floor(Math.sqrt(pixelsPerCell * sourceWidth / sourceHeight))));
+  const defaultWidth = values['extract-frames'] ? 1280 : thumbWidth;
+  const { width: viewW, height: viewH } = fitViewFrame(sourceWidth, sourceHeight, resolution ?? defaultWidth, 4096);
+  const thumb = fitViewFrame(viewW, viewH, thumbWidth, Math.floor(pixelsPerCell / thumbWidth));
 
   const viewsDir = assertCacheContained(realCacheRoot, path.join(entryDir, 'views'));
   fs.mkdirSync(viewsDir, { recursive: true });
-  const tag = `${mode}_${pageStartMs}_${pageEndMs}_${sampleTimestampsMs.length}f`;
-  const clipSlicePath = assertCacheContained(realCacheRoot, path.join(viewsDir, `slice_${tag}.mp4`));
-  const contactSheetPath = assertCacheContained(realCacheRoot, path.join(viewsDir, `sheet_${tag}.png`));
-
-  sliceMediaSegmentWithInputArgs(
-    ffmpegPath,
-    resolvedInput.inputArgs,
-    clipSlicePath,
-    localPageStartMs,
-    localPageEndMs,
-    Math.min(meta.height || 720, 720),
-    meta.height || 720,
-    meta.has_audio_stream
-  );
-
-  const clipSliceBytes = fs.statSync(clipSlicePath).size;
-  if (clipSliceBytes > maxSliceBytes) {
-    fs.rmSync(clipSlicePath, { force: true });
-    throw new StudioCliError(
-      'SLICE_CAP_EXCEEDED',
-      `View clip slice (${clipSliceBytes} bytes) exceeds --max-slice-mb ceiling (${maxSliceBytes} bytes); narrow --start/--end or paginate with --page-ms <ms> and --cursor <ms>.`,
-      1,
-      { actual_bytes: clipSliceBytes, max_slice_bytes: maxSliceBytes }
-    );
-  }
-
-  const targetMaxW = values['extract-frames']
-    ? 1280
-    : Math.max(320, Math.min(960, Math.ceil(1920 / Math.max(1, Math.min(cols, sampleTimestampsMs.length)))));
-  let viewW = Math.min(targetMaxW, meta.width || 640);
-  if (viewW % 2 !== 0) viewW--;
-  viewW = Math.max(16, viewW);
-  let viewH = Math.max(16, Math.round(((meta.height || 360) * viewW) / (meta.width || 640)));
-  if (viewH % 2 !== 0) viewH--;
-
-  const selectedFrames = [];
-  if (windowSec * sourceFps <= 600) {
-    const rawWindowFrames = await decodeWindowFramesRgb24Stream(
+  const settingsHash = crypto.createHash('sha256')
+    .update(JSON.stringify([crop, resolution, viewW, viewH, sampleFps, effectiveFps, cols, values['frames-only'], values['extract-frames'], maxSliceBytes]))
+    .digest('hex').slice(0, 12);
+  const tag = `${mode}_${pageStartMs}_${pageEndMs}_${settingsHash}`;
+  let clipSlicePath = null;
+  let clipSliceBytes = 0;
+  if (!values['frames-only']) {
+    clipSlicePath = assertCacheContained(realCacheRoot, path.join(viewsDir, `slice_${tag}.mp4`));
+    sliceMediaSegmentWithInputArgs(
       ffmpegPath,
       resolvedInput.inputArgs,
+      clipSlicePath,
       localPageStartMs,
-      windowMs,
-      viewW,
-      viewH,
-      `scale=${viewW}:${viewH}:flags=bilinear`
+      localPageEndMs,
+      Math.min(meta.height || 720, 720),
+      meta.height || 720,
+      meta.has_audio_stream
     );
-    if (rawWindowFrames.length === 0) {
-      throw new StudioCliError('CORRUPT_OR_UNREADABLE_MEDIA', 'Zero frames decoded from requested view window.', 1);
-    }
-    for (const ts of sampleTimestampsMs) {
-      const localIdx = Math.max(0, Math.min(rawWindowFrames.length - 1, Math.round(((ts - pageStartMs) / 1000) * sourceFps)));
-      selectedFrames.push({
-        rgb24: rawWindowFrames[localIdx],
-        width: viewW,
-        height: viewH,
-        timestampMs: ts
-      });
-    }
-  } else {
-    const targetCount = sampleTimestampsMs.length;
-    const filterFps = (targetCount / Math.max(0.001, windowSec * 0.999)).toFixed(6);
-    const sampledRaw = await decodeWindowFramesRgb24Stream(
-      ffmpegPath,
-      resolvedInput.inputArgs,
-      localPageStartMs,
-      windowMs,
-      viewW,
-      viewH,
-      `fps=${filterFps},scale=${viewW}:${viewH}:flags=bilinear`,
-      targetCount
-    );
-    if (sampledRaw.length === 0) {
-      throw new StudioCliError('CORRUPT_OR_UNREADABLE_MEDIA', 'Zero frames decoded from sparse window.', 1);
-    }
-    for (let i = 0; i < targetCount; i++) {
-      const pick = sampledRaw[Math.min(sampledRaw.length - 1, i)];
-      selectedFrames.push({
-        rgb24: pick,
-        width: viewW,
-        height: viewH,
-        timestampMs: sampleTimestampsMs[i]
-      });
+    clipSliceBytes = fs.statSync(clipSlicePath).size;
+    if (clipSliceBytes > maxSliceBytes) {
+      fs.rmSync(clipSlicePath, { force: true });
+      throw new StudioCliError(
+        'SLICE_CAP_EXCEEDED',
+        `View clip slice (${clipSliceBytes} bytes) exceeds --max-slice-mb ceiling (${maxSliceBytes} bytes); narrow --start/--end or paginate with --page-ms <ms> and --cursor <ms>.`,
+        1,
+        { actual_bytes: clipSliceBytes, max_slice_bytes: maxSliceBytes }
+      );
     }
   }
-
-  const sheet = composeContactSheetRgba(selectedFrames, cols);
-  fs.writeFileSync(contactSheetPath, sheet.png);
 
   const framePaths = [];
-  if (values['extract-frames']) {
-    const framesDir = assertCacheContained(realCacheRoot, path.join(viewsDir, `frames_${tag}`));
-    fs.mkdirSync(framesDir, { recursive: true });
-    for (let i = 0; i < selectedFrames.length; i++) {
-      const f = selectedFrames[i];
-      const encoded = encodeRgb24FramePng(f.rgb24, f.width, f.height, formatTimestampMs(f.timestampMs));
-      const fp = assertCacheContained(realCacheRoot, path.join(framesDir, `frame_${String(i).padStart(4, '0')}_${f.timestampMs}ms.png`));
-      fs.writeFileSync(fp, encoded.png);
-      framePaths.push(fp);
+  const sheetFrames = [];
+  const framesDir = values['extract-frames'] ? assertCacheContained(realCacheRoot, path.join(viewsDir, `frames_${tag}`)) : null;
+  await decodeViewFrames({
+    ffmpegPath,
+    inputArgs: resolvedInput.inputArgs,
+    startMs: localPageStartMs,
+    endMs: localPageEndMs,
+    fps: sampleFps,
+    limit: sampleLimit,
+    crop,
+    width: viewW,
+    height: viewH,
+    onFrame(rgb, localTimestampMs) {
+      const timestampMs = Math.round(localTimestampMs + clipStartMs);
+      if (framesDir) {
+        if (framePaths.length === 0) fs.mkdirSync(framesDir, { recursive: true });
+        const index = String(framePaths.length).padStart(4, '0');
+        const framePath = assertCacheContained(realCacheRoot, path.join(framesDir, `frame_${index}_${timestampMs}ms.png`));
+        fs.writeFileSync(framePath, encodeRgb24FramePng(rgb, viewW, viewH, '', viewW).png);
+        framePaths.push(framePath);
+      }
+      const rgb24 = resizeRgb24(rgb, viewW, viewH, thumb.width, thumb.height);
+      sheetFrames.push({ ...thumb, rgb24: rgb24 === rgb ? Buffer.from(rgb) : rgb24, timestampMs });
     }
+  });
+
+  let sheet = null;
+  let contactSheetPath = null;
+  if (sheetFrames.length > 0) {
+    sheet = composeContactSheetRgba(sheetFrames, cols);
+    contactSheetPath = assertCacheContained(realCacheRoot, path.join(viewsDir, `sheet_${tag}.png`));
+    fs.writeFileSync(contactSheetPath, sheet.png);
   }
 
-  let transcriptExcerpt = [];
-  if (entry.transcript_path && fs.existsSync(entry.transcript_path)) {
-    try {
-      const tJson = JSON.parse(fs.readFileSync(entry.transcript_path, 'utf8'));
-      const allCues = Array.isArray(tJson.cues) ? tJson.cues : [];
-      transcriptExcerpt = allCues.filter(cue => cue.end_ms > pageStartMs && cue.start_ms < pageEndMs);
-    } catch { /* keep empty excerpt on unreadable sidecar */ }
-  }
+  const transcript = readTranscriptExcerpt(realCacheRoot, entry, pageStartMs, pageEndMs);
 
   touchSourceRefEntry(realCacheRoot, entry.source_ref);
 
@@ -2046,18 +2287,23 @@ async function runViewCommand(values) {
       total_window_ms: { start_ms: totalStartMs, end_ms: totalEndMs },
       effective_fps: Number(effectiveFps.toFixed(6)),
       short_clip_sparse_override: shortClipSparseOverride,
-      sampled_frame_count: selectedFrames.length,
-      rendered_cell_count: sheet.renderedCells,
-      grid_cols: sheet.cols,
-      grid_rows: sheet.rows,
-      contact_sheet_dimensions: { width: sheet.width, height: sheet.height },
-      sampled_timestamps_ms: selectedFrames.map(f => f.timestampMs),
+      timestamp_basis: entry.origin_type === 'url' || (entry.origin_type === 'local' && entry.media_path !== entry.origin)
+        ? 'cached_media_pts_plus_window_offset'
+        : 'local_media_pts',
+      sampled_frame_count: sheetFrames.length,
+      rendered_cell_count: sheet?.renderedCells ?? 0,
+      grid_cols: sheet?.cols ?? 0,
+      grid_rows: sheet?.rows ?? 0,
+      contact_sheet_dimensions: sheet ? { width: sheet.width, height: sheet.height } : null,
+      sampled_timestamps_ms: sheetFrames.map(f => f.timestampMs),
+      frame_dimensions: sheet ? { width: viewW, height: viewH } : null,
+      crop,
       clip_slice_path: clipSlicePath,
       clip_slice_bytes: clipSliceBytes,
       contact_sheet_path: contactSheetPath,
       frame_paths: framePaths,
       audio_state: meta.audio_state || 'NOT_ASSESSED',
-      transcript_excerpt: transcriptExcerpt,
+      ...transcript,
       next_cursor: nextCursor
     }
   };
@@ -2098,8 +2344,10 @@ async function runMotionMeasureCommand(values) {
       exitCode: 1,
       payload: {
         ok: false,
-        error_code: 'MOTION_NOT_ASSESSED',
-        message: 'Media file or slice is missing or 0 bytes.',
+        error_code: resolvedInput.sourceChanged ? 'SOURCE_CHANGED' : 'MOTION_NOT_ASSESSED',
+        message: resolvedInput.sourceChanged
+          ? 'Local media changed since registration. Run metadata again.'
+          : 'Media file or slice is missing or 0 bytes.',
         source_ref: entry.source_ref,
         verdict: 'NOT_ASSESSED',
         profile,
@@ -2307,7 +2555,11 @@ export async function runCli(argv = process.argv.slice(2)) {
         mode: { type: 'string' },
         cursor: { type: 'string' },
         'page-ms': { type: 'string' },
+        'audio-only': { type: 'boolean', default: false },
+        'frames-only': { type: 'boolean', default: false },
         'extract-frames': { type: 'boolean', default: false },
+        crop: { type: 'string' },
+        resolution: { type: 'string' },
         cols: { type: 'string' },
         profile: { type: 'string' },
         'ignore-rect': { type: 'string' },

@@ -836,9 +836,9 @@ export function renderMockFrameRgb24(frameIndex, totalFrames, fps, inject = 'non
   return rgb;
 }
 
-// Encode single RGB24 frame as clamped <= 1920px RGBA PNG buffer.
-export function encodeRgb24FramePng(rgb, width, height, stampText = '') {
-  const dstW = Math.min(1920, width);
+// Encode a single RGB24 frame as an RGBA PNG with an optional stamp and width cap.
+export function encodeRgb24FramePng(rgb, width, height, stampText = '', maxWidth = 1920) {
+  const dstW = Math.min(maxWidth, width);
   const dstH = dstW === width ? height : Math.max(1, Math.round((height * dstW) / width));
   const scaled = Uint8Array.from(resizeRgb24(rgb, width, height, dstW, dstH));
   if (stampText) {

@@ -1,101 +1,74 @@
 ---
 name: video-research-and-motion-qa
-version: "1.0.0"
+version: "1.1.0"
 released: "2027-01-02"
 description: >
-  Standalone opt-in playbooks for 4-stage technical video/tutorial extraction and 3-step
-  deterministic + multimodal motion, turntable, rig, loop, and gameplay clip QA using
-  video-understand.mjs.
+  Opt-in workflow for learning and reproducing technical video demonstrations with timestamped
+  visual, audio, and caption evidence. Includes optional independent motion QA for local clips.
 ---
 
-# Workflow: Standalone Video Research & Motion QA (`Opt-In`)
+# Study a Technical Tutorial
 
-> **Opt-In Scope:** This is a **standalone, opt-in workflow** paired with [`video-understanding`](../skills/general/video-understanding/SKILL.md). Invoke it on demand (`research`, `art-qa`, `qa`, `engineer`, `art-audio`) only when a task inspects external/local video tutorials or `.mp4`/`.webm` motion clips — **never force it onto static 2D/3D modeling or rendering step-gates**.
+Use this with the [video-understanding skill](../skills/general/video-understanding/SKILL.md) for viewport techniques, shader graphs, rigging, timelines, gameplay timing, or technical talks. Start with the question the video should answer and the task a learner should be able to repeat. Use written docs or project guides to check tool names, terms, and version-specific behavior as needed.
 
-## Preflight Health Check
+## 1. Register the Source and Find the Action
 
-Verify local media binaries (`yt-dlp`, `ffmpeg`, `ffprobe`) and `<workspace>/.cache/video-understand/` quota (`<= 4.0 GB`, `5-day` TTL) before starting:
+Run `node .agent/tools/video-understand.mjs info --json`. A missing `yt-dlp` can return `DEGRADED` while local study remains available with `ffmpeg` and `ffprobe`.
 
-```bash
-node .agent/tools/video-understand.mjs info --json
+```sh
+node .agent/tools/video-understand.mjs metadata --input "<local-file.mp4>" --json
+node .agent/tools/video-understand.mjs prefilter --url "<remote-url>" --query "<control or technique>" --json
+node .agent/tools/video-understand.mjs fetch --url "<remote-url>" --window "03:10-05:40" --json
 ```
 
-If `status` is `MISSING_DEPS` or `DEGRADED`, halt and report the missing binary instead of guessing video contents.
+Use the first command for a local file. For a remote source, use the latter two to locate chapters and caption cues with zero video bytes during `prefilter`, then cache the relevant footage. Fetch targets 720p or less and at most 85 MB per slice. For sources over 20 minutes a fetch window is required unless full download is authorized. For browser research, follow the [dedicated-tab protocol](../skills/general/cli-bridge/SKILL.md).
 
----
+If an oversized variable-frame-rate source cannot be split safely, use a narrower `--window` or register a local copy with `metadata`.
 
-## Playbook A — 4-Stage Tutorial & Technical Video Extraction Funnel
+Keep the returned `source_ref` and only open local artifact paths in readers. If the registered file changes and the tool returns `SOURCE_CHANGED`, register the current file before proceeding.
 
-Use when extracting 3D viewport workflows, modifier/shader setups, rigging steps, combat frame timing, or technical talks into evidence-backed research briefs.
+If you already know the time of the demonstration, start with a targeted view. For an unknown time, use chapter or caption hits or scan with `view --source-ref <ref> --mode sparse --json` to find the setup, the action, and the outcome. For long tutorials, select chapters and windows by learning goal and report which sections you inspected.
 
-### Stage 1 — Canonical Text Docs First + `0`-Byte `prefilter`
-1. Consult official written manuals, API docs, and repo guides first; reserve video extraction for visual or temporal steps absent from text documentation.
-2. Probe remote metadata, chapters, and `.vtt/.srt` -> `.transcript.json` hits with **`0` downloaded video bytes**:
-   ```bash
-   node .agent/tools/video-understand.mjs prefilter \
-     --url "<video_url_or_ytsearchN:query>" \
-     --query "<keywords>" \
-     --json
-   ```
-3. Inspect `duration_sec`, `chapters[]`, `subtitle_status` (`human_cc | auto_cc | none`), and matched `[start, end]` intervals. *(When opening external web pages via Silent Chrome Debugging per [`cli-bridge`](../skills/general/cli-bridge/SKILL.md), always use a dedicated tab, run `video.muted = true; video.pause()` immediately, and close agent-opened tabs before returning.)*
+## 2. Review the Action and Its Result
 
-### Stage 2 — Surgical Window `fetch` (`<= 720p`, `<= 85 MB`, Cached)
-1. Download only the targeted `--window MM:SS-MM:SS` (`--window` is **mandatory** for sources `> 20 min` / `1200s` unless `--allow-full` is explicitly authorized):
-   ```bash
-   node .agent/tools/video-understand.mjs fetch \
-     --url "<video_url>" \
-     --window "03:10-05:40" \
-     --json
-   ```
-2. Slices are stored under `<workspace>/.cache/video-understand/` (`<= 720p`, `<= 85 MB`, audio preserved, auto-evicted past `5-day` TTL or `4.0 GB` LRU ceiling). Record the returned SHA-256 `source_ref` and reuse it for all subsequent calls.
+Read the frames immediately before and after each edit as well as the frames where it happens. Inspect the UI, the relevant input when visible, and what changes. The examples below reuse the same absolute source time range from a fetched window.
 
-### Stage 3 — `Sparse -> Dense` Synchronized `frames + audio` Inspection
-1. **Overview (`sparse`):** Map sequence structure (`<= 0.2 fps` for `>= 40s` targeting `8–12` frames; auto short-clip override `< 40s`; `<= 600` frames per window, paginating via `--page-ms <ms> [--cursor <ms>]` and `next_cursor`):
-   ```bash
-   node .agent/tools/video-understand.mjs view --source-ref "<source_ref>" --mode sparse --page-ms 300000 --json
-   ```
-2. **Zoom (`dense`):** Inspect key actions and UI parameters at `2–24 fps` (pass `--page-ms <ms> [--cursor <ms>]` when paging dense windows):
-   ```bash
-   node .agent/tools/video-understand.mjs view \
-     --source-ref "<source_ref>" \
-     --mode dense --start "03:45" --end "04:15" --fps 6 --extract-frames --json
-   ```
-3. **Multimodal Read:**
-   - **Native `.mp4` runtimes:** Open `clip_slice_path` (`<= 85 MB`) via `read_file` with `VideoOptions` (`ContentLayers: ["frames", "audio", "transcript"]`).
-   - **Image + text runtimes:** Open `contact_sheet_path` / `frame_paths[]` alongside `transcript_excerpt[]` and `audio_state`.
-
-### Stage 4 — Timestamped `[MM:SS–MM:SS]` Evidence Table
-Emit a clean separation table ready for 8-part `references/<topic>.md` guides ([`task-workflow-research.md`](task-workflow-research.md)):
-
-| Window `[MM:SS–MM:SS]` | Confirmed Visual (Viewport / UI / Motion) | Confirmed Audio / Transcript | Unverified / `AUDIO_UNREAD` |
-|---|---|---|---|
-| `[03:45–04:02]` | Modifier stack order & gizmo axis | Spoken parameter & rationale | `AUDIO_UNREAD` if `HAS_ACTIVE_AUDIO` lacks transcript and audio was not consumed |
-
-Never infer spoken numbers when a cell belongs in `Unverified / AUDIO_UNREAD`.
-
----
-
-## Playbook B — 3-Step On-Demand Motion, Turntable & Clip QA
-
-Use when auditing local `.mp4`/`.webm` turntables, deformation/rig tests, animation loops, or gameplay feel captures.
-
-### Step 1 — Register Clip via `metadata`
-```bash
-node .agent/tools/video-understand.mjs metadata --input "<path/to/clip.mp4>" --json
+```sh
+node .agent/tools/video-understand.mjs view --source-ref "<ref>" --mode dense --start "03:45" --end "03:49" --fps 12 --extract-frames --json
+node .agent/tools/video-understand.mjs view --source-ref "<ref>" --mode dense --start "03:45" --end "03:49" --fps 12 --crop "80,50,560,230" --resolution 560 --extract-frames --frames-only --json
+node .agent/tools/video-understand.mjs view --source-ref "<ref>" --start "03:45" --end "03:49" --audio-only --json
 ```
-Lock `source_ref`, `fps`, `duration_ms`, `frame_count`, dimensions, and `audio_state` (`HAS_ACTIVE_AUDIO | MOSTLY_SILENT | NO_AUDIO_TRACK | NOT_ASSESSED`).
 
-### Step 2 — Run Deterministic `motion-measure` Scan
-```bash
-node .agent/tools/video-understand.mjs motion-measure \
-  --source-ref "<source_ref>" \
-  --profile <general|turntable|rig-test|loop|gameplay> \
-  --json
-```
-- Evaluates frame-to-frame `MAD` and `p95` deltas across four anomaly axes: `frozen_spans`, `pop_spikes` (`> threshold * median_delta`), `loop_seam_delta` (end-to-start seam jump), and `foreground_coverage` stability, emitting `verdict` (`CLEAN_MOTION | ANOMALY_FLAGGED | NOT_ASSESSED`) + side-by-side `anomaly_pair_*.png`.
-- Corrupt or `< 2`-frame clips return `NOT_ASSESSED` (never a false pass). Never pass `--ignore-rect` on production clips without explicit coordinate justification.
+- Open `clip_slice_path` for synchronized playback when the runtime supports it. Use the stamped `contact_sheet_path` and clean `frame_paths` for visual details. A crop uses unrotated encoded pixel coordinates `x,y,w,h` before resizing. Choose an output width up to 2048, bounded by available pixels.
+- `--frames-only` skips the MP4. `--audio-only` skips frames and returns `audio_path` (null for a source without audio). Open it with a local audio reader if available. Keep `transcript_excerpt` as a reference.
+- Increase dense sampling up to 60 fps for quick menus or transitions. At most 600 frames can be requested per page. Set `--page-ms` and continue with `--cursor` set to `next_cursor`. A timestamp at a page boundary belongs to the page beginning there.
+- Cite `sampled_timestamps_ms` for the decoded frames. These are actual presentation timestamps rounded to milliseconds. For fetched media, they use cached-media presentation time plus the source window offset. Transcoding can shift individual frames relative to the upstream original.
 
-### Step 3 — Dense Multimodal Inspection & QA Verdict (`Author != Judge`)
-1. When evaluating deliverables, inspect in a fresh reviewer session (`qa` or `art-qa`, `Author != Judge`).
-2. Open every emitted `anomaly_pair_*.png` and run `view --source-ref "<source_ref>" --mode dense --start <t0> --end <t1> --fps 12 --extract-frames --json` around flagged timestamps to distinguish true defects (rig pops, IK flips, gimbal snaps, loop seams, dropped-frame freezes) from intentional artistic timing (combat hitstop, anticipation holds, stepped poses).
-3. Report final verdict (`PASS | CONCERN | FAIL | NOT_ASSESSED`) with exact `[MM:SS.mmm]` / frame citations, and run `node .agent/tools/video-understand.mjs cache prune --json` when scratch slices are no longer needed.
+## 3. Write the Reproducible Method
+
+Fill in one record per demonstrated step and link its supporting frame paths or cue times. Group meaningful edits in the order needed to repeat the method. Keep the title, source URL or path, duration, known app/version, and source timestamps with the written steps so the method remains usable after cache eviction.
+
+| Field | Notes for each step |
+|---|---|
+| Before | Starting state and version if known, selected item, mode, prerequisites. |
+| Action and values | Control or command, operation order, exact readable values and units. Leave hidden shortcuts or unreadable values unknown. |
+| After | What changed and which state or output to compare. |
+| Reason | Stated rationale with a heard or caption citation, or an explicitly labeled inference. |
+| Transfer | Conditions this depends on. Label untested applications as untested. |
+| Evidence and unknowns | `source_ref`, `MM:SS.mmm` or a time range, frame or cue, evidence kind and remaining gaps. |
+| Reproduction and validation | Minimal setup and steps, one check with an observable outcome, and the result if tested. Mark validation pending if it could not be run. |
+
+Record the evidence kind for each claim.
+
+- **Visual** covers what the frames show, including visible control labels, shortcut overlays, values, and changes.
+- **Heard** covers statements directly heard from the clip or extracted audio.
+- **Caption** covers text from a timed cue. Record the `caption_provenance` kind and language and check `caption_status` for availability. A `caption_request` records the selected remote track, which may still have a failed download. Local sidecars use `local_unknown`. Mark unclear or conflicting values for verification.
+- **`AUDIO_UNREAD`** applies when an audio track exists and was not heard, even when there are captions. Record `NO_AUDIO_TRACK` for a source with no track. Use probe states only as clues about the track.
+
+If a value or action is unclear, recheck the adjacent frames or a smaller crop, listen to the matching audio span if possible, or leave the gap explicit. If a caption says `0.35` and the applied UI field reads `0.375`, record both with their evidence and identify `0.375` as the applied value. Leave the cause of the discrepancy unknown unless the evidence explains it. Validation in a different setup needs its own recorded result.
+
+## Optional Motion Review
+
+1. Register the local clip with `metadata`. Run `motion-measure --source-ref <ref> --profile <general|turntable|rig-test|loop|gameplay> --json` to flag freezes, pops, or loop seams and measure foreground coverage. Document the exact coordinates and reason for any `--ignore-rect` used on a non-diegetic overlay.
+2. Open emitted `anomaly_pair_*.png` files and inspect nearby dense frames. Use the observed poses, intent, and timing to distinguish intentional holds from unplanned freezes or pops.
+3. Have an independent reviewer report `PASS | CONCERN | FAIL | NOT_ASSESSED` against the task criteria with frame and source-time evidence. `CLEAN_MOTION` means the mechanical scan found no flagged pattern under its profile. Use `cache status --json` and `cache prune --json` for cache maintenance (default 4 GB and five days).
